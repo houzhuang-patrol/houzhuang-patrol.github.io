@@ -53,6 +53,7 @@ function weekdayOf(dateStr) { return new Date(dateStr + "T00:00:00").getDay(); }
 function monthRange(month) { return { from: `${month}-01`, to: `${month}-31` }; }
 function className(grade, classNo) { return `${grade}-${classNo}`; }
 function codesOf(rec) { return rec.codes ? rec.codes.split(",").filter(Boolean) : []; }
+function splitList(s) { return String(s || "").split(/[,，]/).map((x) => x.trim()).filter(Boolean); }
 function isFlagged(rec) { return codesOf(rec).some((c) => !NORMAL_CODES.has(c)); }
 function userLabel(u) { return u ? `${u.title ? u.title + " " : ""}${u.name}` : ""; }
 
@@ -897,25 +898,43 @@ function initReport() {
   $("#rUser").value = cur;
 }
 
-$("#rMake").addEventListener("click", async () => {
+/** 讀取報表資料：回傳 [{ person, recs }]，每位巡堂人員一份。 */
+async function loadReportData() {
   const month = $("#rMonth").value;
-  if (!month) { toast("請選擇月份", true); return; }
+  if (!month) throw new Error("請選擇月份");
   const userId = $("#rUser").value;
+  const recs = await api("listRecords", { ...monthRange(month), userId });
+  let people;
+  if (userId) {
+    people = [state.users.find((u) => u.id === userId)];
+  } else {
+    const ids = [...new Set(recs.map((r) => r.userId))];
+    people = ids.map((id) => state.users.find((u) => u.id === id) || { id, name: recs.find((r) => r.userId === id).userName, title: "" });
+    if (!people.length) throw new Error("這個月份沒有任何巡堂紀錄");
+  }
+  return { month, groups: people.map((p) => ({ person: p, recs: recs.filter((r) => r.userId === p.id) })) };
+}
+
+let lastReport = null;
+$("#rMake").addEventListener("click", async () => {
   try {
-    const recs = await api("listRecords", { ...monthRange(month), userId });
-    let people;
-    if (userId) {
-      people = [state.users.find((u) => u.id === userId)];
-    } else {
-      const ids = [...new Set(recs.map((r) => r.userId))];
-      people = ids.map((id) => state.users.find((u) => u.id === id) || { id, name: recs.find((r) => r.userId === id).userName, title: "" });
-      if (!people.length) { toast("這個月份沒有任何巡堂紀錄", true); return; }
-    }
-    $("#printPages").innerHTML = people.map((p) => renderReportPage(month, p, recs.filter((r) => r.userId === p.id))).join("");
+    lastReport = await loadReportData();
+    $("#printPages").innerHTML = lastReport.groups.map((g) => renderReportPage(lastReport.month, g.person, g.recs)).join("");
     document.body.classList.add("printing");
     $("#printView").hidden = false;
     $("#app").hidden = true;
     window.scrollTo(0, 0);
+  } catch (err) { toast(err.message, true); }
+});
+
+$("#rExcel").addEventListener("click", async () => {
+  try {
+    await exportExcel(await loadReportData());
+  } catch (err) { toast(err.message, true); }
+});
+$("#printExcel").addEventListener("click", async () => {
+  try {
+    await exportExcel(lastReport);
   } catch (err) { toast(err.message, true); }
 });
 
@@ -961,6 +980,163 @@ function renderReportPage(month, person, recs) {
       <tr class="sign-row">${titles.map((t) => `<td><span class="t">${esc(t)}</span></td>`).join("")}</tr>
     </table>
   </div>`;
+}
+
+/* ---------------- 匯出 Excel ---------------- */
+
+function loadExcelJS() {
+  if (window.ExcelJS) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = "https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js";
+    s.onload = resolve;
+    s.onerror = () => reject(new Error("無法載入 Excel 元件，請確認網路連線後再試一次"));
+    document.head.appendChild(s);
+  });
+}
+
+/** 學期簡稱，例如「115 學年度第 1 學期」→「115上」。 */
+function semesterShort() {
+  const m = /(\d+)\D*?第\s*([12一二上下])/.exec(state.settings.semesterLabel || "");
+  if (!m) return "";
+  return m[1] + ("1一上".includes(m[2]) ? "上" : "下");
+}
+
+/** 會辦欄：勾選本月紀錄中出現過的會辦單位；班級導師會列出班級。 */
+function liaisonText(recs) {
+  const used = new Map();
+  recs.forEach((r) => splitList(r.liaison).forEach((l) => {
+    if (!used.has(l)) used.set(l, new Set());
+    used.get(l).add(className(r.grade, r.classNo));
+  }));
+  const opts = splitList(state.settings.liaisonOptions);
+  const lines = [];
+  const homeroom = opts.find((o) => o.includes("導師"));
+  if (homeroom) {
+    lines.push(used.has(homeroom) ? `☑ ${[...used.get(homeroom)].join("、")} 班導師` : "□＿＿＿＿＿＿班導師");
+  }
+  lines.push(opts.filter((o) => o !== homeroom).map((o) => `${used.has(o) ? "☑" : "□"}${o}`).join("　"));
+  return lines.join("\n");
+}
+
+function codeLegend() {
+  const cats = [...new Set(state.codes.map((c) => c.category))];
+  const cols = cats.map((cat) => state.codes.filter((c) => c.category === cat).map((c) => `${c.code} ${c.label}`));
+  const width = cols.map((col) => Math.max(...col.map((x) => x.length)));
+  const rows = Math.max(0, ...cols.map((c) => c.length));
+  const lines = [];
+  for (let i = 0; i < rows; i++) {
+    lines.push("        " + cols.map((col, j) => (col[i] || "").padEnd(width[j] + 2, "　")).join("").trimEnd());
+  }
+  return lines.join("\n");
+}
+
+async function exportExcel(report) {
+  if (!report) throw new Error("請先產生報表");
+  await loadExcelJS();
+  const s = state.settings;
+  const [y, m] = report.month.split("-").map(Number);
+  const lastDay = new Date(y, m, 0).getDate();
+  const font = { name: "標楷體", size: 12 };
+  const thin = { style: "thin" };
+  const border = { top: thin, left: thin, bottom: thin, right: thin };
+  const wb = new window.ExcelJS.Workbook();
+  const used = new Set();
+
+  const put = (ws, r1, c1, r2, c2, value, style = {}) => {
+    for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) {
+      const cell = ws.getCell(r, c);
+      cell.font = { ...font, ...(style.font || {}) };
+      cell.alignment = { vertical: "middle", horizontal: "center", wrapText: true, ...(style.alignment || {}) };
+      if (style.border !== false) cell.border = border;
+      if (style.fill) cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: style.fill } };
+    }
+    if (r1 !== r2 || c1 !== c2) ws.mergeCells(r1, c1, r2, c2);
+    const cell = ws.getCell(r1, c1);
+    cell.value = value;
+    if (style.numFmt) cell.numFmt = style.numFmt;
+    return cell;
+  };
+
+  report.groups.forEach(({ person, recs }) => {
+    let name = (person.name || "巡堂人員").replace(/[\[\]:*?/\\]/g, "").slice(0, 28) || "巡堂人員";
+    for (let i = 2; used.has(name); i++) name = `${name.replace(/\(\d+\)$/, "")}(${i})`;
+    used.add(name);
+    const ws = wb.addWorksheet(name, {
+      pageSetup: {
+        paperSize: 9, orientation: "landscape", fitToPage: true, fitToWidth: 1, fitToHeight: 0, horizontalCentered: true,
+        margins: { left: 0.3, right: 0.3, top: 0.4, bottom: 0.4, header: 0.2, footer: 0.2 },
+      },
+    });
+    ws.pageSetup.printTitlesRow = "1:2";
+    [13.6, 4.4, 7.4, 6.9, 11, 9.3, 6.9, 17.3, 20, 29].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
+
+    put(ws, 1, 1, 1, 10,
+      `${s.schoolName}　${s.semesterLabel}【巡堂記錄表】　${y - 1911} 年 ${m} 月　【 ${m} 月 1 日至 ${m} 月 ${lastDay} 日】`,
+      { font: { size: 14, bold: true }, border: false });
+    ws.getRow(1).height = 30;
+
+    const heads = ["日期", "星期", "節次", "班級", "上課科目", "任課教師", "事實\n代碼", "教學事實記錄"];
+    heads.forEach((h, i) => put(ws, 2, i + 1, 2, i + 1, h, { font: { bold: true }, fill: "FFF0F0F0" }));
+    put(ws, 2, 9, 2, 10, "備註", { font: { bold: true }, fill: "FFF0F0F0" });
+    ws.getRow(2).height = 34;
+
+    let row = 3;
+    if (!recs.length) {
+      put(ws, row, 1, row, 10, "本月無巡堂紀錄");
+      ws.getRow(row).height = 40;
+      row++;
+    }
+    recs.forEach((r) => {
+      const [ry, rm, rd] = r.date.split("-").map(Number);
+      const note = [r.note, r.liaison ? "會辦：" + splitList(r.liaison).join("、") : ""].filter(Boolean).join("\n");
+      put(ws, row, 1, row, 1, new Date(Date.UTC(ry, rm - 1, rd)), { numFmt: "m/d" });
+      put(ws, row, 2, row, 2, WEEKDAY_NAMES[weekdayOf(r.date)]);
+      put(ws, row, 3, row, 3, `第${r.period}節`);
+      put(ws, row, 4, row, 4, className(r.grade, r.classNo));
+      put(ws, row, 5, row, 5, r.subject);
+      put(ws, row, 6, row, 6, r.teacher);
+      put(ws, row, 7, row, 7, codesOf(r).join("\n"));
+      put(ws, row, 8, row, 8, r.fact, { alignment: { horizontal: "left" } });
+      put(ws, row, 9, row, 10, note, { alignment: { horizontal: note ? "left" : "center" } });
+      const lines = Math.max(codesOf(r).length, (r.fact || "").split("\n").length, Math.ceil(note.length / 24) + (r.liaison ? 1 : 0), 2);
+      ws.getRow(row).height = Math.max(40, lines * 18 + 6);
+      row++;
+    });
+
+    const notes = (s.reportNotes || "").split("\n").map((x) => x.trim()).filter(Boolean);
+    const remark = ["備註：1.事實代碼", codeLegend(), ...notes.map((n, i) => `     ${i + 2}.${n}`)].join("\n");
+    put(ws, row, 1, row, 10, remark, { font: { size: 11 }, alignment: { horizontal: "left", vertical: "top" } });
+    ws.getRow(row).height = Math.max(60, remark.split("\n").length * 17 + 10);
+    row++;
+
+    put(ws, row, 1, row, 7, "會辦人員（若無則免會辦）", { font: { bold: true } });
+    put(ws, row, 8, row, 10, "簽名欄", { font: { bold: true } });
+    ws.getRow(row).height = 22;
+    row++;
+    put(ws, row, 1, row, 7, liaisonText(recs), { alignment: { horizontal: "left" } });
+    put(ws, row, 8, row, 10, "");
+    ws.getRow(row).height = 48;
+    row++;
+
+    const titles = splitList(s.signTitles);
+    const spans = titles.length === 4 ? [[1, 3], [4, 6], [7, 8], [9, 10]]
+      : titles.map((_, i) => [Math.floor((i * 10) / titles.length) + 1, Math.floor(((i + 1) * 10) / titles.length)]);
+    titles.forEach((t, i) => put(ws, row, spans[i][0], row, spans[i][1], `${t}：`, { alignment: { horizontal: "left", vertical: "top" } }));
+    ws.getRow(row).height = 56;
+  });
+
+  const buf = await wb.xlsx.writeBuffer();
+  const one = report.groups.length === 1 ? `_${report.groups[0].person.name}` : "";
+  const fileName = `巡堂記錄表_${semesterShort() ? semesterShort() + "_" : ""}${m}月${one}.xlsx`;
+  const url = URL.createObjectURL(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 10000);
+  toast(`已下載 ${fileName}`);
 }
 
 /* ---------------- 帳號 ---------------- */

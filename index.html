@@ -102,8 +102,11 @@
             <h3>列印月報表</h3>
             <label>月份<input type="month" id="rMonth"></label>
             <label>巡堂人員<select id="rUser"></select></label>
-            <button class="btn primary block" id="rMake">產生報表</button>
-            <p class="muted">每位巡堂人員一份，選「全部人員」會依序產生，每人自動換頁。按「列印」後可選擇印表機，或另存為 PDF。</p>
+            <div class="row">
+              <button class="btn primary grow" id="rMake">產生報表（列印）</button>
+              <button class="btn success grow" id="rExcel">下載 Excel</button>
+            </div>
+            <p class="muted">每位巡堂人員一份，選「全部人員」會依序產生，每人自動換頁。按「列印」後可選擇印表機，或另存為 PDF。Excel 檔裡每位巡堂人員一個工作表，格式與紙本巡堂記錄表相同，可再編修後列印。</p>
           </div>
         </div>
 
@@ -258,6 +261,7 @@
     <div class="print-toolbar no-print">
       <button class="btn" id="printBack">← 返回</button>
       <button class="btn primary" id="printGo">列印</button>
+      <button class="btn success" id="printExcel">下載 Excel</button>
     </div>
     <div id="printPages"></div>
   </div>
