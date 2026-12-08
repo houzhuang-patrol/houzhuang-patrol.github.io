@@ -253,7 +253,7 @@ function enterApp() {
   // 換人登入時清掉上一位使用者的畫面狀態
   $$("#adminNav button").forEach((b) => b.classList.toggle("active", b.dataset.sub === "report"));
   $("#qUser").innerHTML = "";
-  if (!state.date) state.date = todayStr();
+  if (!state.date || state.autoDate !== false) { state.date = todayStr(); state.autoDate = true; }
   state.dayRecords = state.initDay === state.date ? state.initDayRecords : [];
   state.dayRecordsDate = state.initDay === state.date ? state.date : "";
   state.freshDay = !!state.dayRecordsDate; // 剛登入時已帶回今天的紀錄，不必再問一次
@@ -263,14 +263,45 @@ function enterApp() {
   switchTab("Patrol");
 }
 
-function guessPeriod() {
-  const saved = Number(sessionStorage.getItem("patrol.period"));
-  if (saved) return Math.min(saved, state.maxPeriod);
+/** 依現在時間推算第幾節（放學後停在最後一節）。 */
+function periodNow() {
   const d = new Date();
   const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
   const hit = PERIOD_TIMES.find(([, s, e]) => hm >= s && hm < e);
-  return hit ? Math.min(hit[0], state.maxPeriod) : 1;
+  const p = hit ? hit[0] : hm >= PERIOD_TIMES[PERIOD_TIMES.length - 1][2] ? PERIOD_TIMES.length : 1;
+  return Math.min(p, state.maxPeriod);
 }
+function guessPeriod() {
+  state.lastAutoPeriod = periodNow();
+  return state.lastAutoPeriod;
+}
+
+/**
+ * 日期與節次跟著時間走：
+ * - 打鐘換節時自動跳到新的一節（手動點選的節次，維持到下一次換節）。
+ * - 過了午夜自動換成今天（手動選了別的日期時不換）。
+ * 每 30 秒檢查一次；手機從背景切回來時也會馬上檢查。
+ */
+function followClock() {
+  if (!state.user || $("#app").hidden || !$("#recSheet").hidden) return;
+  const today = todayStr();
+  if (state.autoDate && state.date !== today) {
+    state.date = today;
+    $("#pDate").value = today;
+    state.lastAutoPeriod = periodNow();
+    state.period = state.lastAutoPeriod;
+    if (!$("#tabPatrol").hidden) loadDay(true);
+    return;
+  }
+  const p = periodNow();
+  if (state.date === today && p !== state.lastAutoPeriod) {
+    state.lastAutoPeriod = p;
+    state.period = p;
+    if (!$("#tabPatrol").hidden) { renderPatrol(); toast(`已切換到第 ${p} 節`); }
+  }
+}
+setInterval(followClock, 30000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) followClock(); });
 
 /* ---------------- 分頁切換 ---------------- */
 
@@ -292,6 +323,7 @@ $("#tabbar").addEventListener("click", (e) => {
 
 $("#pDate").addEventListener("change", (e) => {
   state.date = e.target.value || todayStr();
+  state.autoDate = state.date === todayStr();
   loadDay(true);
 });
 
@@ -403,7 +435,6 @@ $("#pPeriods").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-p]");
   if (!b) return;
   state.period = Number(b.dataset.p);
-  sessionStorage.setItem("patrol.period", state.period);
   renderPatrol();
 });
 
