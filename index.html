@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#1B4F72">
+  <meta name="theme-color" content="#0a6e9c">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <title>巡堂紀錄系統</title>
   <link rel="stylesheet" href="style.css">
@@ -23,7 +23,29 @@
         <p class="form-error" data-error></p>
         <button class="btn primary block" type="submit">登入</button>
       </form>
+      <p class="auth-alt" id="toRegister" hidden>第一次使用？<a href="#">我要註冊</a></p>
     </div>
+    <div class="auth-waves" aria-hidden="true"></div>
+  </section>
+
+  <section id="viewRegister" class="auth" hidden>
+    <div class="auth-card">
+      <h1 class="auth-school" data-school></h1>
+      <h2>註冊巡堂帳號</h2>
+      <p class="muted">請向教學組長索取註冊碼，帳號與密碼由您自己設定。</p>
+      <form id="registerForm">
+        <label>註冊碼<input name="code" autocapitalize="off" autocomplete="off" required></label>
+        <label>帳號（登入用，英文或數字）<input name="username" autocapitalize="off" autocomplete="username" required></label>
+        <label>姓名<input name="name" required></label>
+        <label>職稱<input name="title" placeholder="例如：教務主任" list="titleList"></label>
+        <label>密碼（至少 6 字元）<input name="password" type="password" autocomplete="new-password" required></label>
+        <label>再輸入一次密碼<input name="password2" type="password" autocomplete="new-password" required></label>
+        <p class="form-error" data-error></p>
+        <button class="btn primary block" type="submit">註冊並登入</button>
+      </form>
+      <p class="auth-alt"><a href="#" id="toLogin">← 已經有帳號，回登入</a></p>
+    </div>
+    <div class="auth-waves" aria-hidden="true"></div>
   </section>
 
   <section id="viewSetup" class="auth" hidden>
@@ -62,6 +84,7 @@
       <!-- 巡堂 -->
       <section id="tabPatrol" class="tab">
         <div class="card patrol-head">
+          <div class="sem-chip" id="pSemester"></div>
           <div class="row">
             <label class="grow">日期<input type="date" id="pDate"></label>
             <div class="weekday" id="pWeekday"></div>
@@ -69,6 +92,8 @@
           <div class="duty" id="pDuty"></div>
           <div class="periods" id="pPeriods"></div>
           <div class="progress" id="pProgress"></div>
+          <div class="pbar"><div class="pbar-fill" id="pBar"></div></div>
+          <div class="done-msg" id="pDone" hidden>🐳 這一節全部巡完了，辛苦了！</div>
         </div>
         <div id="pGrid"></div>
         <div class="bulk-bar">
@@ -91,9 +116,10 @@
         <nav class="seg" id="adminNav">
           <button data-sub="report" class="active">月報表</button>
           <button data-sub="records">紀錄查詢</button>
+          <button data-sub="history">歷史資料</button>
           <button data-sub="users">帳號</button>
           <button data-sub="duty">值班</button>
-          <button data-sub="timetable">課表</button>
+          <button data-sub="timetable">學期與課表</button>
           <button data-sub="settings">設定</button>
         </nav>
 
@@ -121,7 +147,39 @@
           <div id="qList"></div>
         </div>
 
+        <div class="sub" data-sub="history" hidden>
+          <div class="card">
+            <h3>歷史資料</h3>
+            <p class="muted">每個學期的巡堂紀錄都會保存。選擇學期後，可以查看紀錄、重新列印或下載 Excel（可選單一月份或全學期）。</p>
+            <label>學期<select id="hSem"></select></label>
+            <div class="row wrap">
+              <label class="grow">月份<select id="hMonth"></select></label>
+              <label class="grow">巡堂人員<select id="hUser"></select></label>
+            </div>
+            <label class="check"><input type="checkbox" id="hAbnormal"> 只顯示需關注的紀錄</label>
+            <div class="row wrap">
+              <button class="btn grow" id="hView">查看紀錄</button>
+              <button class="btn primary grow" id="hPrint">列印報表</button>
+              <button class="btn success grow" id="hExcel">下載 Excel</button>
+            </div>
+            <p class="muted" id="hCount"></p>
+          </div>
+          <div id="hList"></div>
+        </div>
+
         <div class="sub" data-sub="users" hidden>
+          <div class="card">
+            <h3>讓其他主任自己註冊</h3>
+            <p class="muted" id="uSignupState"></p>
+            <div class="row">
+              <label class="grow">註冊碼<input id="uSignup" autocomplete="off" placeholder="例如：hz1150"></label>
+            </div>
+            <div class="row">
+              <button class="btn primary grow" id="uSignupSave">儲存註冊碼</button>
+              <button class="btn grow" id="uSignupOff">關閉註冊</button>
+            </div>
+            <p class="muted">自行註冊的帳號是「巡堂人員」權限。大家都註冊完後，建議按「關閉註冊」。忘記密碼時，可在下方帳號列表按「編輯」替他重設。</p>
+          </div>
           <div class="card">
             <div class="row between"><h3>帳號管理</h3><button class="btn primary sm" id="uAdd">＋ 新增帳號</button></div>
             <div id="uList"></div>
@@ -139,13 +197,20 @@
 
         <div class="sub" data-sub="timetable" hidden>
           <div class="card">
+            <div class="row between"><h3>學期</h3><button class="btn primary sm" id="semAdd">＋ 新增學期</button></div>
+            <p class="muted">每個學期有自己的課表。巡堂時系統會依日期自動使用該學期的課表；報表標題也會依日期帶出學期名稱。</p>
+            <div id="semList"></div>
+          </div>
+          <div class="card">
             <h3>匯入課表</h3>
-            <p class="muted">支援校務系統匯出的 CSV（Big5 或 UTF-8）或 Excel。需要的欄位：星期（週次）、節次、年級、班級、教師姓名、課程名稱。匯入會<strong>取代</strong>目前的課表，已經存下的巡堂紀錄不受影響。</p>
+            <p class="muted">支援校務系統匯出的 CSV（Big5 或 UTF-8）或 Excel。需要的欄位：星期（週次）、節次、年級、班級、教師姓名、課程名稱。匯入會<strong>取代所選學期</strong>的課表，其他學期與已經存下的巡堂紀錄不受影響。</p>
+            <label>匯入到學期<select id="tSem"></select></label>
             <input type="file" id="tFile" accept=".csv,.xlsx,.xls">
             <div id="tPreview"></div>
           </div>
           <div class="card">
-            <h3>目前課表</h3>
+            <h3>查看課表</h3>
+            <label>學期<select id="tViewSem"></select></label>
             <div id="tCurrent"></div>
           </div>
         </div>
@@ -154,7 +219,6 @@
           <div class="card">
             <h3>報表設定</h3>
             <label>學校名稱<input id="sSchool"></label>
-            <label>學期<input id="sSemester" placeholder="115 學年度第 1 學期"></label>
             <label>說明欄（每行一點，印在事實代碼說明之後）<textarea id="sNotes" rows="5"></textarea></label>
             <label>核章欄職稱（用逗號分隔）<input id="sSign"></label>
             <label>會辦單位選項（用逗號分隔）<input id="sLiaison"></label>
@@ -252,6 +316,35 @@
         <label class="check" id="uActiveWrap"><input type="checkbox" name="active"> 啟用此帳號</label>
         <p class="form-error" data-error></p>
         <button class="btn primary block" type="submit">儲存</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- 學期表單 -->
+  <div class="sheet-backdrop" id="semSheet" hidden>
+    <div class="sheet" role="dialog" aria-modal="true">
+      <div class="sheet-head">
+        <div class="sheet-title" id="semTitle">新增學期</div>
+        <button class="icon-btn" data-close aria-label="關閉">✕</button>
+      </div>
+      <form class="sheet-body" id="semForm">
+        <div class="row" id="semQuick">
+          <label class="grow">學年度<input name="year" type="number" min="100" max="200"></label>
+          <label class="grow">學期
+            <select name="term"><option value="1">第 1 學期（上）</option><option value="2">第 2 學期（下）</option></select>
+          </label>
+        </div>
+        <label>學期名稱（印在報表標題）<input name="label" required></label>
+        <div class="row">
+          <label class="grow">開始日期<input name="startDate" type="date" required></label>
+          <label class="grow">結束日期<input name="endDate" type="date" required></label>
+        </div>
+        <p class="muted">日期預設上學期 8/1～1/31、下學期 2/1～7/31，可依行事曆調整（寒暑假期間的紀錄會歸到前一個學期）。</p>
+        <p class="form-error" data-error></p>
+        <div class="row">
+          <button class="btn danger-outline" type="button" id="semDelete" hidden>刪除</button>
+          <button class="btn primary grow" type="submit">儲存</button>
+        </div>
       </form>
     </div>
   </div>

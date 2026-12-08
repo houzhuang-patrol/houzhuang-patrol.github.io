@@ -23,8 +23,12 @@ const state = {
   settings: {},
   codes: [],
   users: [],
+  semesters: [],          // [{ id, label, startDate, endDate, lessons }]，新的在前
+  ttCache: new Map(),     // 學期 id → 課表列
+  ttSemId: "",            // 目前畫面使用的課表屬於哪個學期
   tt: new Map(),          // "週|節|年|班" → { teacher, subject }
   classes: [],            // [{ grade, classNo }]
+  ttRows: [],
   maxPeriod: 7,
   date: "",
   period: 1,
@@ -110,7 +114,7 @@ function showFormError(form, msg) {
 /* ---------------- 啟動與登入 ---------------- */
 
 function showView(id) {
-  ["viewLogin", "viewSetup", "viewConfig", "app"].forEach((v) => { $("#" + v).hidden = v !== id; });
+  ["viewLogin", "viewSetup", "viewRegister", "viewConfig", "app"].forEach((v) => { $("#" + v).hidden = v !== id; });
 }
 
 async function start() {
@@ -127,6 +131,7 @@ async function start() {
   try {
     const b = await api("bootstrap");
     $$("[data-school]").forEach((el) => { el.textContent = b.schoolName || ""; });
+    $("#toRegister").hidden = !b.signupEnabled;
     showView(b.needsSetup ? "viewSetup" : "viewLogin");
   } catch (err) {
     showView("viewLogin");
@@ -158,6 +163,22 @@ $("#loginForm").addEventListener("submit", async (e) => {
   } catch (err) { showFormError(form, err.message); }
 });
 
+$("#toRegister").addEventListener("click", (e) => { e.preventDefault(); showView("viewRegister"); });
+$("#toLogin").addEventListener("click", (e) => { e.preventDefault(); showView("viewLogin"); });
+
+$("#registerForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const form = e.target;
+  showFormError(form, "");
+  const { password2, ...d } = formData(form);
+  if (d.password !== password2) { showFormError(form, "兩次輸入的密碼不一樣"); return; }
+  try {
+    await afterAuth(await api("register", d));
+    form.reset();
+    toast("註冊完成，歡迎加入巡堂！");
+  } catch (err) { showFormError(form, err.message); }
+});
+
 $("#setupForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const form = e.target;
@@ -173,7 +194,29 @@ async function loadInit() {
   state.settings = d.settings;
   state.codes = d.codes;
   state.users = d.users;
+  state.semesters = d.semesters || [];
+  state.ttCache = new Map();
+  if (d.timetableSemesterId) state.ttCache.set(d.timetableSemesterId, d.timetable);
+  state.ttSemId = d.timetableSemesterId || "";
   setTimetable(d.timetable);
+}
+
+/** 日期所屬的學期；不在任何學期內時，取開始日在它之前最近的學期。 */
+function semesterOf(date) {
+  const list = state.semesters;
+  return list.find((s) => s.startDate <= date && date <= s.endDate)
+    || list.find((s) => s.startDate <= date)
+    || list[list.length - 1] || null;
+}
+
+/** 切換到某日期所屬學期的課表（需要時向伺服器讀取）。 */
+async function useSemesterFor(date) {
+  const sem = semesterOf(date);
+  const id = sem ? sem.id : "";
+  if (id === state.ttSemId) return;
+  if (id && !state.ttCache.has(id)) state.ttCache.set(id, await api("getTimetable", { semesterId: id }, { quiet: true }));
+  state.ttSemId = id;
+  setTimetable(state.ttCache.get(id) || []);
 }
 
 function setTimetable(rows) {
@@ -246,6 +289,7 @@ $("#pDate").addEventListener("change", (e) => {
 
 async function loadDay(force) {
   if (force || state.dayRecordsDate !== state.date) {
+    try { await useSemesterFor(state.date); } catch (err) { toast(err.message, true); }
     renderPatrol();
     try {
       state.dayRecords = await api("getDay", { date: state.date }, { quiet: state.dayRecords.length > 0 });
@@ -279,6 +323,8 @@ function recordForClass(period, grade, classNo) {
 function renderPatrol() {
   const wd = weekdayOf(state.date);
   $("#pWeekday").textContent = "週" + WEEKDAY_NAMES[wd];
+  const sem = semesterOf(state.date);
+  $("#pSemester").textContent = sem ? sem.label : "尚未設定學期";
   const duty = dutyUser(wd);
   const dutyEl = $("#pDuty");
   if (wd === 0 || wd === 6) {
@@ -303,8 +349,10 @@ function renderPatrol() {
 
   const grid = $("#pGrid");
   if (!state.classes.length) {
-    grid.innerHTML = `<div class="card empty">尚未匯入課表。${state.user.role === "admin" ? "請到「管理 → 課表」匯入。" : "請管理員先匯入課表。"}</div>`;
+    grid.innerHTML = `<div class="card empty">這個學期還沒有匯入課表。${state.user.role === "admin" ? "請到「管理 → 學期與課表」匯入。" : "請管理員先匯入課表。"}</div>`;
     $("#pProgress").textContent = "";
+    $("#pBar").style.width = "0%";
+    $("#pDone").hidden = true;
     $("#pBulk").hidden = true;
     return;
   }
@@ -335,7 +383,9 @@ function renderPatrol() {
   });
   grid.innerHTML = html;
   $("#pProgress").textContent = `第 ${state.period} 節：本節有課 ${withClass} 班，已記錄 ${doneWithClass} 班`;
+  $("#pBar").style.width = withClass ? `${Math.round((doneWithClass / withClass) * 100)}%` : "0%";
   const remaining = withClass - doneWithClass;
+  $("#pDone").hidden = !(withClass && remaining <= 0);
   $("#pBulk").hidden = remaining <= 0;
   $("#pBulk").textContent = `其餘 ${remaining} 個有課班級全部記為正常（${defaultCodes().join("、")}）`;
 }
@@ -576,11 +626,11 @@ $("#adminNav").addEventListener("click", (e) => {
 function switchSub(name) {
   $$("#adminNav button").forEach((b) => b.classList.toggle("active", b.dataset.sub === name));
   $$("#tabAdmin .sub").forEach((s) => { s.hidden = s.dataset.sub !== name; });
-  ({ report: initReport, records: loadQuery, users: loadUsers, duty: renderDuty, timetable: renderTimetableInfo, settings: renderSettings })[name]();
+  ({ report: initReport, records: loadQuery, history: initHistory, users: loadUsers, duty: renderDuty, timetable: renderSemesters, settings: renderSettings })[name]();
 }
 
-function userOptions(includeAll, allLabel) {
-  const list = state.users.filter((u) => u.active);
+function userOptions(includeAll, allLabel, includeInactive = false) {
+  const list = state.users.filter((u) => u.active || includeInactive);
   return (includeAll ? `<option value="">${allLabel}</option>` : "") +
     list.map((u) => `<option value="${esc(u.id)}">${esc(userLabel(u))}</option>`).join("");
 }
@@ -602,7 +652,26 @@ async function loadQuery() {
 
 /* 帳號 */
 let usersCache = [];
+function renderSignup() {
+  const code = state.settings.signupCode || "";
+  $("#uSignup").value = code;
+  $("#uSignupState").innerHTML = code
+    ? `<span class="tag ok">開放中</span> 登入畫面會出現「我要註冊」，輸入註冊碼「${esc(code)}」即可自己建立帳號。`
+    : `<span class="tag off">未開放</span> 填入註冊碼並儲存後，其他主任就能自己設定帳號密碼。`;
+}
+$("#uSignupSave").addEventListener("click", async () => {
+  const code = $("#uSignup").value.trim();
+  if (code && code.length < 4) { toast("註冊碼至少 4 個字", true); return; }
+  try {
+    state.settings = await api("saveSettings", { signupCode: code });
+    renderSignup();
+    toast(code ? "已開放自行註冊" : "已關閉自行註冊");
+  } catch (err) { toast(err.message, true); }
+});
+$("#uSignupOff").addEventListener("click", () => { $("#uSignup").value = ""; $("#uSignupSave").click(); });
+
 async function loadUsers() {
+  renderSignup();
   try {
     usersCache = await api("listUsers");
     $("#uList").innerHTML = usersCache.map((u) => `
@@ -677,7 +746,6 @@ $("#dSave").addEventListener("click", async () => {
 function renderSettings() {
   const s = state.settings;
   $("#sSchool").value = s.schoolName || "";
-  $("#sSemester").value = s.semesterLabel || "";
   $("#sNotes").value = s.reportNotes || "";
   $("#sSign").value = s.signTitles || "";
   $("#sLiaison").value = s.liaisonOptions || "";
@@ -687,7 +755,7 @@ function renderSettings() {
 $("#sSave").addEventListener("click", async () => {
   try {
     state.settings = await api("saveSettings", {
-      schoolName: $("#sSchool").value.trim(), semesterLabel: $("#sSemester").value.trim(),
+      schoolName: $("#sSchool").value.trim(),
       reportNotes: $("#sNotes").value.trim(), signTitles: $("#sSign").value.trim(), liaisonOptions: $("#sLiaison").value.trim(),
     });
     $("#topUser").textContent = `${state.settings.schoolName}・${userLabel(state.user)}`;
@@ -849,7 +917,7 @@ $("#tFile").addEventListener("change", async (e) => {
       ${result.rows.slice(0, 5).map((r) => `<tr><td>${WEEKDAY_NAMES[r[0]]}</td><td>${r[1]}</td><td>${r[2]}-${r[3]}</td><td>${esc(r[5])}</td><td>${esc(r[4])}</td></tr>`).join("")}
       <tr><td colspan="5" class="muted">…（只顯示前 5 筆）</td></tr></table>
       ${result.errors.length ? `<p class="form-error">有 ${result.errors.length} 列無法辨識，將略過：<br>${result.errors.slice(0, 5).map(esc).join("<br>")}</p>` : ""}
-      <button class="btn primary block" id="tConfirm">確認匯入（取代目前課表）</button>`;
+      <button class="btn primary block" id="tConfirm">確認匯入到「${esc(semLabel($("#tSem").value))}」（取代該學期課表）</button>`;
   } catch (err) {
     state.timetablePending = null;
     prev.innerHTML = `<p class="form-error">${esc(err.message)}</p>`;
@@ -858,28 +926,141 @@ $("#tFile").addEventListener("change", async (e) => {
 
 $("#tPreview").addEventListener("click", async (e) => {
   if (!e.target.closest("#tConfirm") || !state.timetablePending) return;
+  const semesterId = $("#tSem").value;
   try {
-    const n = await api("importTimetable", { rows: state.timetablePending });
-    setTimetable(state.timetablePending);
+    const r = await api("importTimetable", { semesterId, rows: state.timetablePending });
+    state.semesters = r.semesters;
+    state.ttCache.set(semesterId, state.timetablePending);
+    if (semesterId === state.ttSemId) setTimetable(state.timetablePending);
     state.timetablePending = null;
-    $("#tPreview").innerHTML = `<p>✓ 已匯入 ${n} 筆課程。</p>`;
+    $("#tPreview").innerHTML = `<p>✓ 已匯入 ${r.lessons} 筆課程到「${esc(semLabel(semesterId))}」。</p>`;
     $("#tFile").value = "";
-    renderTimetableInfo();
+    renderSemesters();
   } catch (err) { toast(err.message, true); }
 });
 
-function renderTimetableInfo() {
+/* ---------------- 學期 ---------------- */
+
+function semLabel(id) { return state.semesters.find((s) => s.id === id)?.label || ""; }
+function semOptions(selected) {
+  return state.semesters.map((s) => `<option value="${esc(s.id)}"${s.id === selected ? " selected" : ""}>${esc(s.label)}</option>`).join("");
+}
+function rocRange(from, to) {
+  const f = (d) => `${Number(d.slice(0, 4)) - 1911}/${Number(d.slice(5, 7))}/${Number(d.slice(8))}`;
+  return `${f(from)}～${f(to)}`;
+}
+
+function renderSemesters() {
+  const cur = semesterOf(todayStr());
+  $("#semList").innerHTML = state.semesters.map((s) => `
+    <div class="list-item">
+      <div><strong>${esc(s.label)}</strong>${cur && cur.id === s.id ? '<span class="tag admin">本學期</span>' : ""}
+        <div class="muted">${rocRange(s.startDate, s.endDate)}・課表 ${s.lessons ? `${s.lessons} 筆` : '<span class="warn">尚未匯入</span>'}</div></div>
+      <button class="btn sm" data-sem="${esc(s.id)}">編輯</button>
+    </div>`).join("") || `<div class="empty">尚無學期</div>`;
+  const keep = $("#tSem").value || (cur && cur.id);
+  $("#tSem").innerHTML = semOptions(keep);
+  const keepView = $("#tViewSem").value || (cur && cur.id);
+  $("#tViewSem").innerHTML = semOptions(keepView);
+  renderTimetableInfo();
+}
+
+$("#semList").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-sem]");
+  if (b) openSemesterForm(state.semesters.find((s) => s.id === b.dataset.sem));
+});
+$("#semAdd").addEventListener("click", () => openSemesterForm(null));
+
+let editingSem = null;
+function openSemesterForm(sem) {
+  editingSem = sem;
+  const f = $("#semForm");
+  f.reset();
+  showFormError(f, "");
+  $("#semTitle").textContent = sem ? "編輯學期" : "新增學期";
+  $("#semDelete").hidden = !sem;
+  $("#semQuick").hidden = !!sem;
+  if (sem) {
+    f.label.value = sem.label; f.startDate.value = sem.startDate; f.endDate.value = sem.endDate;
+  } else {
+    // 預設為最新學期的下一個學期
+    const latest = state.semesters[0];
+    const m = latest && /(\d+)\D*?第\s*([12])/.exec(latest.label);
+    f.year.value = m ? (m[2] === "1" ? m[1] : Number(m[1]) + 1) : new Date().getFullYear() - 1911;
+    f.term.value = m ? (m[2] === "1" ? "2" : "1") : "1";
+    fillSemesterDefaults();
+  }
+  $("#semSheet").hidden = false;
+}
+
+function fillSemesterDefaults() {
+  const f = $("#semForm");
+  const y = Number(f.year.value), t = f.term.value;
+  if (!y) return;
+  f.label.value = `${y} 學年度第 ${t} 學期`;
+  const ad = y + 1911;
+  f.startDate.value = t === "1" ? `${ad}-08-01` : `${ad + 1}-02-01`;
+  f.endDate.value = t === "1" ? `${ad + 1}-01-31` : `${ad + 1}-07-31`;
+}
+$("#semForm").year.addEventListener("input", fillSemesterDefaults);
+$("#semForm").term.addEventListener("change", fillSemesterDefaults);
+
+$("#semForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  try {
+    state.semesters = await api("saveSemester", {
+      id: editingSem ? editingSem.id : undefined, label: f.label.value.trim(), startDate: f.startDate.value, endDate: f.endDate.value,
+    });
+    closeSheet("#semSheet");
+    toast("已儲存學期");
+    state.ttSemId = "__reload__";
+    renderSemesters();
+  } catch (err) { showFormError(f, err.message); }
+});
+
+$("#semDelete").addEventListener("click", async () => {
+  if (!editingSem) return;
+  if (!confirm(`確定刪除「${editingSem.label}」？\n\n這個學期的課表會一起刪除；巡堂紀錄依日期保存，不會被刪除。`)) return;
+  try {
+    state.semesters = await api("deleteSemester", { id: editingSem.id });
+    state.ttCache.delete(editingSem.id);
+    closeSheet("#semSheet");
+    toast("已刪除學期");
+    state.ttSemId = "__reload__";
+    renderSemesters();
+  } catch (err) { showFormError($("#semForm"), err.message); }
+});
+
+$("#tViewSem").addEventListener("change", renderTimetableInfo);
+
+async function renderTimetableInfo() {
   const el = $("#tCurrent");
-  if (!state.classes.length) { el.innerHTML = `<p class="muted">尚未匯入課表。</p>`; return; }
-  el.innerHTML = `<p class="muted">共 ${state.ttRows.length} 筆課程、${state.classes.length} 個班級。選擇班級查看週課表：</p>
-    <select id="tClass">${state.classes.map((c) => `<option value="${c.grade}|${c.classNo}">${className(c.grade, c.classNo)}</option>`).join("")}</select>
+  const id = $("#tViewSem").value;
+  if (!id) { el.innerHTML = `<p class="muted">請先新增學期。</p>`; return; }
+  let rows = state.ttCache.get(id);
+  if (!rows) {
+    try { rows = await api("getTimetable", { semesterId: id }); state.ttCache.set(id, rows); }
+    catch (err) { el.innerHTML = `<p class="form-error">${esc(err.message)}</p>`; return; }
+  }
+  if (!rows.length) { el.innerHTML = `<p class="muted">這個學期尚未匯入課表。</p>`; return; }
+  const tt = new Map(), cls = new Map();
+  let maxP = 0;
+  rows.forEach(([wd, p, g, c, teacher, subject]) => {
+    tt.set(`${wd}|${p}|${g}|${c}`, { teacher, subject });
+    cls.set(`${g}|${c}`, [g, c]);
+    maxP = Math.max(maxP, p);
+  });
+  const classes = [...cls.values()].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  el.innerHTML = `<p class="muted">共 ${rows.length} 筆課程、${classes.length} 個班級。選擇班級查看週課表：</p>
+    <select id="tClass">${classes.map(([g, c]) => `<option value="${g}|${c}">${className(g, c)}</option>`).join("")}</select>
     <div id="tGrid" style="overflow-x:auto;margin-top:8px"></div>`;
   const draw = () => {
     const [g, c] = $("#tClass").value.split("|").map(Number);
     let html = `<table class="simple"><tr><th>節</th>${[1, 2, 3, 4, 5].map((d) => `<th>${WEEKDAY_NAMES[d]}</th>`).join("")}</tr>`;
-    for (let p = 1; p <= state.maxPeriod; p++) {
+    for (let p = 1; p <= maxP; p++) {
       html += `<tr><td>${p}</td>${[1, 2, 3, 4, 5].map((d) => {
-        const t = state.tt.get(`${d}|${p}|${g}|${c}`);
+        const t = tt.get(`${d}|${p}|${g}|${c}`);
         return `<td>${t ? `${esc(t.subject)}<div class="muted">${esc(t.teacher)}</div>` : ""}</td>`;
       }).join("")}</tr>`;
     }
@@ -898,44 +1079,124 @@ function initReport() {
   $("#rUser").value = cur;
 }
 
-/** 讀取報表資料：回傳 [{ person, recs }]，每位巡堂人員一份。 */
-async function loadReportData() {
-  const month = $("#rMonth").value;
-  if (!month) throw new Error("請選擇月份");
-  const userId = $("#rUser").value;
-  const recs = await api("listRecords", { ...monthRange(month), userId });
+/**
+ * 報表範圍：月份（"2026-11"）或整個學期（學期物件）。
+ * 標題中的學期名稱取自該範圍所屬的學期。
+ */
+function reportRange(month, sem) {
+  const md = (d) => `${Number(d.slice(5, 7))} 月 ${Number(d.slice(8))} 日`;
+  if (sem) {
+    const short = semesterShort(sem.label);
+    return {
+      from: sem.startDate, to: sem.endDate, semLabel: sem.label,
+      periodText: `${rocRange(sem.startDate, sem.endDate)}（全學期）`,
+      excelPeriod: `全學期　【 ${Number(sem.startDate.slice(0, 4)) - 1911} 年 ${md(sem.startDate)}至 ${Number(sem.endDate.slice(0, 4)) - 1911} 年 ${md(sem.endDate)} 】`,
+      fileTag: `${short ? short + "_" : ""}全學期`, emptyText: "本學期無巡堂紀錄",
+    };
+  }
+  const [y, m] = month.split("-").map(Number);
+  const from = `${month}-01`, to = `${month}-${pad2(new Date(y, m, 0).getDate())}`;
+  const label = semesterOf(from)?.label || "";
+  const short = semesterShort(label);
+  return {
+    from, to, semLabel: label,
+    periodText: `${y - 1911} 年 ${md(from)}至 ${md(to)}`,
+    excelPeriod: `${y - 1911} 年 ${m} 月　【 ${md(from)}至 ${md(to)} 】`,
+    fileTag: `${short ? short + "_" : ""}${m}月`, emptyText: "本月無巡堂紀錄",
+  };
+}
+
+/** 讀取報表資料：每位巡堂人員一組 { person, recs }。 */
+async function loadReportData(range, userId) {
+  const recs = await api("listRecords", { from: range.from, to: range.to, userId });
   let people;
   if (userId) {
     people = [state.users.find((u) => u.id === userId)];
   } else {
     const ids = [...new Set(recs.map((r) => r.userId))];
     people = ids.map((id) => state.users.find((u) => u.id === id) || { id, name: recs.find((r) => r.userId === id).userName, title: "" });
-    if (!people.length) throw new Error("這個月份沒有任何巡堂紀錄");
+    if (!people.length) throw new Error("這段期間沒有任何巡堂紀錄");
   }
-  return { month, groups: people.map((p) => ({ person: p, recs: recs.filter((r) => r.userId === p.id) })) };
+  return { ...range, groups: people.map((p) => ({ person: p, recs: recs.filter((r) => r.userId === p.id) })) };
+}
+
+function monthReportArgs() {
+  const month = $("#rMonth").value;
+  if (!month) throw new Error("請選擇月份");
+  return [reportRange(month), $("#rUser").value];
 }
 
 let lastReport = null;
-$("#rMake").addEventListener("click", async () => {
-  try {
-    lastReport = await loadReportData();
-    $("#printPages").innerHTML = lastReport.groups.map((g) => renderReportPage(lastReport.month, g.person, g.recs)).join("");
-    document.body.classList.add("printing");
-    $("#printView").hidden = false;
-    $("#app").hidden = true;
-    window.scrollTo(0, 0);
-  } catch (err) { toast(err.message, true); }
-});
+function showPrint(report) {
+  lastReport = report;
+  $("#printPages").innerHTML = report.groups.map((g) => renderReportPage(report, g.person, g.recs)).join("");
+  document.body.classList.add("printing");
+  $("#printView").hidden = false;
+  $("#app").hidden = true;
+  window.scrollTo(0, 0);
+}
 
+$("#rMake").addEventListener("click", async () => {
+  try { showPrint(await loadReportData(...monthReportArgs())); } catch (err) { toast(err.message, true); }
+});
 $("#rExcel").addEventListener("click", async () => {
-  try {
-    await exportExcel(await loadReportData());
-  } catch (err) { toast(err.message, true); }
+  try { await exportExcel(await loadReportData(...monthReportArgs())); } catch (err) { toast(err.message, true); }
 });
 $("#printExcel").addEventListener("click", async () => {
+  try { await exportExcel(lastReport); } catch (err) { toast(err.message, true); }
+});
+
+/* ---------------- 歷史資料 ---------------- */
+
+function initHistory() {
+  const cur = semesterOf(todayStr());
+  // 預設選上一個學期（沒有就選本學期）
+  const idx = state.semesters.findIndex((x) => cur && x.id === cur.id);
+  const def = state.semesters[idx + 1] || cur;
+  const keep = $("#hSem").value || (def && def.id);
+  $("#hSem").innerHTML = state.semesters.map((x) => `<option value="${esc(x.id)}"${x.id === keep ? " selected" : ""}>${esc(x.label)}${cur && x.id === cur.id ? "（本學期）" : ""}</option>`).join("");
+  const u = $("#hUser").value;
+  $("#hUser").innerHTML = userOptions(true, "全部人員", true);
+  $("#hUser").value = u;
+  fillHistoryMonths();
+}
+
+function fillHistoryMonths() {
+  const sem = state.semesters.find((x) => x.id === $("#hSem").value);
+  if (!sem) { $("#hMonth").innerHTML = ""; return; }
+  const opts = [`<option value="">全學期</option>`];
+  let [y, m] = sem.startDate.split("-").map(Number);
+  const [ey, em] = sem.endDate.split("-").map(Number);
+  while (y < ey || (y === ey && m <= em)) {
+    opts.push(`<option value="${y}-${pad2(m)}">${y - 1911} 年 ${m} 月</option>`);
+    m++; if (m > 12) { m = 1; y++; }
+  }
+  $("#hMonth").innerHTML = opts.join("");
+  $("#hList").innerHTML = "";
+}
+$("#hSem").addEventListener("change", fillHistoryMonths);
+
+function historyArgs() {
+  const sem = state.semesters.find((x) => x.id === $("#hSem").value);
+  if (!sem) throw new Error("請選擇學期");
+  const month = $("#hMonth").value;
+  return [month ? reportRange(month) : reportRange(null, sem), $("#hUser").value];
+}
+
+$("#hView").addEventListener("click", async () => {
   try {
-    await exportExcel(lastReport);
+    const [range, userId] = historyArgs();
+    let recs = await api("listRecords", { from: range.from, to: range.to, userId });
+    if ($("#hAbnormal").checked) recs = recs.filter(isFlagged);
+    $("#hCount").textContent = `共 ${recs.length} 筆紀錄${recs.length ? `，其中 ${recs.filter(isFlagged).length} 筆需關注` : ""}`;
+    renderRecordList($("#hList"), recs, { showUser: true });
   } catch (err) { toast(err.message, true); }
+});
+$("#hPrint").addEventListener("click", async () => {
+  try { showPrint(await loadReportData(...historyArgs())); } catch (err) { toast(err.message, true); }
+});
+$("#hExcel").addEventListener("click", async () => {
+  try { await exportExcel(await loadReportData(...historyArgs())); } catch (err) { toast(err.message, true); }
 });
 
 $("#printBack").addEventListener("click", () => {
@@ -945,18 +1206,15 @@ $("#printBack").addEventListener("click", () => {
 });
 $("#printGo").addEventListener("click", () => window.print());
 
-function renderReportPage(month, person, recs) {
+function renderReportPage(report, person, recs) {
   const s = state.settings;
-  const [y, m] = month.split("-").map(Number);
-  const roc = y - 1911;
-  const lastDay = new Date(y, m, 0).getDate();
   const cols = [["日期", 8], ["星期", 6], ["節次", 7], ["班級", 6], ["上課科目", 11], ["任課教師", 9], ["事實<br>代碼", 7], ["教學事實記錄", 21], ["備註", 25]];
   const body = recs.length ? recs.map((r) => {
     const note = [r.note, r.liaison ? "會辦：" + r.liaison.replace(/,/g, "、") : ""].filter(Boolean).join("\n");
     return `<tr><td>${Number(r.date.slice(5, 7))}/${Number(r.date.slice(8))}</td><td>${WEEKDAY_NAMES[weekdayOf(r.date)]}</td>
       <td>第${r.period}節</td><td>${className(r.grade, r.classNo)}</td><td>${esc(r.subject)}</td><td>${esc(r.teacher)}</td>
       <td class="pre">${esc(codesOf(r).join("\n"))}</td><td class="pre">${esc(r.fact)}</td><td class="pre l">${esc(note)}</td></tr>`;
-  }).join("") : `<tr class="rpt-empty"><td colspan="9">本月無巡堂紀錄</td></tr>`;
+  }).join("") : `<tr class="rpt-empty"><td colspan="9">${report.emptyText}</td></tr>`;
 
   const legend = state.codes.map((c) => `<div>${esc(c.code)} ${esc(c.label)}</div>`).join("");
   const notes = (s.reportNotes || "").split("\n").map((x) => x.trim()).filter(Boolean);
@@ -967,8 +1225,8 @@ function renderReportPage(month, person, recs) {
     <table class="rpt">
       <colgroup>${cols.map(([, w]) => `<col style="width:${w}%">`).join("")}</colgroup>
       <thead>
-        <tr><th colspan="9" class="rpt-title">${esc(s.schoolName)}　${esc(s.semesterLabel)}【巡堂記錄表】</th></tr>
-        <tr><th colspan="9" class="rpt-sub">巡堂人員：${esc(userLabel(person))}　　　期間：${roc} 年 ${m} 月 1 日至 ${m} 月 ${lastDay} 日　　　共 ${recs.length} 筆</th></tr>
+        <tr><th colspan="9" class="rpt-title">${esc(s.schoolName)}　${esc(report.semLabel)}【巡堂記錄表】</th></tr>
+        <tr><th colspan="9" class="rpt-sub">巡堂人員：${esc(userLabel(person))}　　　期間：${report.periodText}　　　共 ${recs.length} 筆</th></tr>
         <tr>${cols.map(([h]) => `<th class="h">${h}</th>`).join("")}</tr>
       </thead>
       <tbody>${body}</tbody>
@@ -996,8 +1254,8 @@ function loadExcelJS() {
 }
 
 /** 學期簡稱，例如「115 學年度第 1 學期」→「115上」。 */
-function semesterShort() {
-  const m = /(\d+)\D*?第\s*([12一二上下])/.exec(state.settings.semesterLabel || "");
+function semesterShort(label) {
+  const m = /(\d+)\D*?第\s*([12一二上下])/.exec(label || "");
   if (!m) return "";
   return m[1] + ("1一上".includes(m[2]) ? "上" : "下");
 }
@@ -1035,8 +1293,6 @@ async function exportExcel(report) {
   if (!report) throw new Error("請先產生報表");
   await loadExcelJS();
   const s = state.settings;
-  const [y, m] = report.month.split("-").map(Number);
-  const lastDay = new Date(y, m, 0).getDate();
   const font = { name: "標楷體", size: 12 };
   const thin = { style: "thin" };
   const border = { top: thin, left: thin, bottom: thin, right: thin };
@@ -1072,7 +1328,7 @@ async function exportExcel(report) {
     [13.6, 4.4, 7.4, 6.9, 11, 9.3, 6.9, 17.3, 20, 29].forEach((w, i) => { ws.getColumn(i + 1).width = w; });
 
     put(ws, 1, 1, 1, 10,
-      `${s.schoolName}　${s.semesterLabel}【巡堂記錄表】　${y - 1911} 年 ${m} 月　【 ${m} 月 1 日至 ${m} 月 ${lastDay} 日】`,
+      `${s.schoolName}　${report.semLabel}【巡堂記錄表】　${report.excelPeriod}`,
       { font: { size: 14, bold: true }, border: false });
     ws.getRow(1).height = 30;
 
@@ -1083,7 +1339,7 @@ async function exportExcel(report) {
 
     let row = 3;
     if (!recs.length) {
-      put(ws, row, 1, row, 10, "本月無巡堂紀錄");
+      put(ws, row, 1, row, 10, report.emptyText);
       ws.getRow(row).height = 40;
       row++;
     }
@@ -1128,7 +1384,7 @@ async function exportExcel(report) {
 
   const buf = await wb.xlsx.writeBuffer();
   const one = report.groups.length === 1 ? `_${report.groups[0].person.name}` : "";
-  const fileName = `巡堂記錄表_${semesterShort() ? semesterShort() + "_" : ""}${m}月${one}.xlsx`;
+  const fileName = `巡堂記錄表_${report.fileTag}${one}.xlsx`;
   const url = URL.createObjectURL(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
   const a = document.createElement("a");
   a.href = url;

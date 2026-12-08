@@ -26,7 +26,9 @@ var SCHEMAS = {
   Sessions: ["token", "userId", "expiresAt"],
   Settings: ["key", "value"],
   Codes: ["code", "category", "label", "fact", "sort"],
-  Timetable: ["weekday", "period", "grade", "classNo", "teacher", "subject"],
+  // 每個學期一份課表（以 semesterId 區分）；巡堂日期落在哪個學期，就用那個學期的課表。
+  Semesters: ["id", "label", "startDate", "endDate", "createdAt"],
+  Timetable: ["weekday", "period", "grade", "classNo", "teacher", "subject", "semesterId"],
   Records: [
     "id", "date", "weekday", "period", "grade", "classNo", "subject", "teacher",
     "codes", "fact", "note", "liaison", "userId", "userName", "createdAt", "updatedAt",
@@ -54,6 +56,8 @@ var DEFAULT_SETTINGS = {
   signTitles: "巡堂人員,教學組長,教務主任,校長",
   liaisonOptions: "班級導師,教務處,學務處,輔導室,總務處",
   duty: "{}",
+  // 自行註冊用的註冊碼；留空表示不開放自行註冊。
+  signupCode: "",
 };
 
 // ---------------------------------------------------------------- 進入點
@@ -101,7 +105,9 @@ var ROUTES = {
   login: { auth: "none", write: true, fn: apiLogin },
   logout: { auth: "user", write: true, fn: apiLogout },
   init: { auth: "user", fn: apiInit },
+  register: { auth: "none", write: true, fn: apiRegister },
   changePassword: { auth: "user", write: true, fn: apiChangePassword },
+  getTimetable: { auth: "user", fn: apiGetTimetable },
   getDay: { auth: "user", fn: apiGetDay },
   saveRecords: { auth: "user", write: true, fn: apiSaveRecords },
   deleteRecord: { auth: "user", write: true, fn: apiDeleteRecord },
@@ -111,6 +117,8 @@ var ROUTES = {
   saveSettings: { auth: "admin", write: true, fn: apiSaveSettings },
   saveCodes: { auth: "admin", write: true, fn: apiSaveCodes },
   importTimetable: { auth: "admin", write: true, fn: apiImportTimetable },
+  saveSemester: { auth: "admin", write: true, fn: apiSaveSemester },
+  deleteSemester: { auth: "admin", write: true, fn: apiDeleteSemester },
 };
 
 function withLock(fn) {
@@ -133,9 +141,19 @@ function ss() {
 
 function ensureSheets() {
   var existing = {};
-  ss().getSheets().forEach(function (s) { existing[s.getName()] = true; });
+  ss().getSheets().forEach(function (s) { existing[s.getName()] = s; });
   Object.keys(SCHEMAS).forEach(function (name) {
-    if (existing[name]) return;
+    if (existing[name]) {
+      // 舊版分頁缺少新欄位時補上表頭（例如課表新增 semesterId）
+      var sh = existing[name];
+      var cols = SCHEMAS[name].length;
+      var head = sh.getRange(1, 1, 1, cols).getValues()[0];
+      if (head[cols - 1] !== SCHEMAS[name][cols - 1]) {
+        sh.getRange(1, 1, sh.getMaxRows(), cols).setNumberFormat("@");
+        sh.getRange(1, 1, 1, cols).setValues([SCHEMAS[name]]).setFontWeight("bold");
+      }
+      return;
+    }
     var sheet = ss().insertSheet(name);
     var cols = SCHEMAS[name].length;
     // 整欄設為純文字，避免「1-1」「2026-11-19」被試算表自動轉成日期。
@@ -152,7 +170,32 @@ function ensureSheets() {
         return { key: k, value: DEFAULT_SETTINGS[k] };
       }));
     }
+    if (name === "Semesters") migrateFirstSemester();
   });
+}
+
+/**
+ * 第一次建立學期分頁時：依設定中的學期名稱建立第一個學期，
+ * 並把舊版（沒有學期欄位）的課表歸到這個學期。
+ */
+function migrateFirstSemester() {
+  var label = getSettings().semesterLabel || DEFAULT_SETTINGS.semesterLabel;
+  var range = semesterRange(label);
+  var sem = { id: newId(), label: label, startDate: range[0], endDate: range[1], createdAt: nowIso() };
+  appendRows("Semesters", [sem]);
+  if (!sheet("Timetable")) return;
+  var tt = readAll("Timetable");
+  if (tt.length && tt.some(function (t) { return !t.semesterId; })) {
+    writeAll("Timetable", tt.map(function (t) { if (!t.semesterId) t.semesterId = sem.id; return t; }));
+  }
+}
+
+/** 依學期名稱推算起訖日：第 1 學期 8/1～隔年 1/31，第 2 學期 2/1～7/31。 */
+function semesterRange(label) {
+  var m = /(\d+)\D*?第\s*([12一二上下])/.exec(String(label || ""));
+  var year = m ? Number(m[1]) + 1911 : new Date().getFullYear();
+  var first = !m || "1一上".indexOf(m[2]) >= 0;
+  return first ? [year + "-08-01", (year + 1) + "-01-31"] : [(year + 1) + "-02-01", (year + 1) + "-07-31"];
 }
 
 function sheet(name) {
@@ -316,7 +359,34 @@ function createSession(userId) {
 
 function apiBootstrap() {
   var s = getSettings();
-  return { needsSetup: readAll("Users").length === 0, schoolName: s.schoolName };
+  return { needsSetup: readAll("Users").length === 0, schoolName: s.schoolName, signupEnabled: !!String(s.signupCode || "").trim() };
+}
+
+/** 自行註冊：需輸入管理員設定的註冊碼，建立的帳號為巡堂人員。 */
+function apiRegister(p) {
+  var code = String(getSettings().signupCode || "").trim();
+  if (!code) throw fail("目前未開放自行註冊，請洽管理員");
+  var cache = CacheService.getScriptCache();
+  var fails = Number(cache.get("reg-fail") || 0);
+  if (fails >= 10) throw fail("註冊碼錯誤次數過多，請 5 分鐘後再試");
+  if (String(p.code || "").trim() !== code) {
+    cache.put("reg-fail", String(fails + 1), 300);
+    throw fail("註冊碼不正確");
+  }
+  var username = requireStr(p.username, "帳號");
+  var name = requireStr(p.name, "姓名");
+  checkPassword(p.password);
+  readAll("Users").forEach(function (u) {
+    if (u.username.toLowerCase() === username.toLowerCase()) throw fail("帳號「" + username + "」已經有人使用，請換一個");
+  });
+  var salt = newId();
+  var user = {
+    id: newId(), username: username, name: name, title: String(p.title || "").trim(), role: "patrol", active: "1",
+    salt: salt, hash: hashPassword(p.password, salt), createdAt: nowIso(), updatedAt: nowIso(),
+  };
+  appendRows("Users", [user]);
+  logChange(user, "自行註冊", username);
+  return { token: createSession(user.id), user: publicUser(user) };
 }
 
 function apiSetupAdmin(p) {
@@ -372,16 +442,48 @@ function apiChangePassword(p, user) {
 
 function apiInit(p, user) {
   var users = readAll("Users").map(publicUser);
+  var settings = getSettings();
+  if (user.role !== "admin") delete settings.signupCode;
+  var semesters = getSemesters();
+  var today = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd");
+  var current = semesterOf(semesters, today);
   return {
     user: publicUser(user),
-    settings: getSettings(),
+    settings: settings,
     codes: getCodes(),
     // 只給前端需要的欄位（姓名、職稱），值班表與報表要用。
     users: users.map(function (u) { return { id: u.id, name: u.name, title: u.title, active: u.active }; }),
-    timetable: readAll("Timetable").map(function (t) {
-      return [Number(t.weekday), Number(t.period), Number(t.grade), Number(t.classNo), t.teacher, t.subject];
-    }),
+    semesters: semesters,
+    timetableSemesterId: current ? current.id : "",
+    timetable: current ? timetableOf(current.id) : [],
   };
+}
+
+function getSemesters() {
+  var counts = {};
+  readAll("Timetable").forEach(function (t) { counts[t.semesterId] = (counts[t.semesterId] || 0) + 1; });
+  return readAll("Semesters")
+    .map(function (s) { return { id: s.id, label: s.label, startDate: s.startDate, endDate: s.endDate, lessons: counts[s.id] || 0 }; })
+    .sort(function (a, b) { return a.startDate < b.startDate ? 1 : -1; });
+}
+
+/** 日期所屬的學期；不在任何學期內時，取開始日在它之前最近的學期。 */
+function semesterOf(semesters, date) {
+  var hit = null;
+  semesters.forEach(function (s) { if (!hit && s.startDate <= date && date <= s.endDate) hit = s; });
+  if (hit) return hit;
+  semesters.forEach(function (s) { if (!hit && s.startDate <= date) hit = s; });
+  return hit || semesters[semesters.length - 1] || null;
+}
+
+function timetableOf(semesterId) {
+  return readAll("Timetable")
+    .filter(function (t) { return t.semesterId === semesterId; })
+    .map(function (t) { return [Number(t.weekday), Number(t.period), Number(t.grade), Number(t.classNo), t.teacher, t.subject]; });
+}
+
+function apiGetTimetable(p) {
+  return timetableOf(String(p.semesterId || ""));
 }
 
 function publicRecord(r) {
@@ -550,7 +652,48 @@ function apiImportTimetable(p, admin) {
     return o;
   });
   if (!rows.length) throw fail("課表沒有任何資料");
-  writeAll("Timetable", rows);
-  logChange(admin, "匯入課表", rows.length + " 筆");
-  return rows.length;
+  var sem = null;
+  readAll("Semesters").forEach(function (s) { if (s.id === p.semesterId) sem = s; });
+  if (!sem) throw fail("請先選擇要匯入的學期");
+  rows.forEach(function (r) { r.semesterId = sem.id; });
+  var others = readAll("Timetable").filter(function (t) { return t.semesterId !== sem.id; });
+  writeAll("Timetable", others.concat(rows));
+  logChange(admin, "匯入課表", sem.label + " " + rows.length + " 筆");
+  return { lessons: rows.length, semesters: getSemesters() };
+}
+
+/** 新增或修改學期。起訖日不可與其他學期重疊。 */
+function apiSaveSemester(p, admin) {
+  var label = requireStr(p.label, "學期名稱");
+  if (!isDateStr(p.startDate) || !isDateStr(p.endDate) || p.startDate > p.endDate) throw fail("學期起訖日期不正確");
+  var all = readAll("Semesters");
+  all.forEach(function (s) {
+    if (s.id === p.id) return;
+    if (s.label === label) throw fail("已經有「" + label + "」這個學期");
+    if (p.startDate <= s.endDate && s.startDate <= p.endDate) throw fail("日期與「" + s.label + "」重疊（" + s.startDate + "～" + s.endDate + "）");
+  });
+  if (p.id) {
+    var cur = null;
+    all.forEach(function (s) { if (s.id === p.id) cur = s; });
+    if (!cur) throw fail("找不到這個學期");
+    cur.label = label; cur.startDate = p.startDate; cur.endDate = p.endDate;
+    updateRow("Semesters", cur);
+  } else {
+    appendRows("Semesters", [{ id: newId(), label: label, startDate: p.startDate, endDate: p.endDate, createdAt: nowIso() }]);
+  }
+  logChange(admin, p.id ? "修改學期" : "新增學期", label + " " + p.startDate + "～" + p.endDate);
+  return getSemesters();
+}
+
+/** 刪除學期（連同它的課表）。巡堂紀錄依日期保存，不會被刪除。 */
+function apiDeleteSemester(p, admin) {
+  var all = readAll("Semesters");
+  var target = null;
+  all.forEach(function (s) { if (s.id === p.id) target = s; });
+  if (!target) throw fail("找不到這個學期");
+  if (all.length <= 1) throw fail("至少要保留一個學期");
+  writeAll("Semesters", all.filter(function (s) { return s.id !== target.id; }));
+  writeAll("Timetable", readAll("Timetable").filter(function (t) { return t.semesterId !== target.id; }));
+  logChange(admin, "刪除學期", target.label);
+  return getSemesters();
 }

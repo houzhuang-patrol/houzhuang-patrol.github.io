@@ -44,7 +44,12 @@ test("管理員新增巡堂人員；帳號不可重複；巡堂人員不能管�
 });
 
 test("匯入課表並由 init 取回；預設代碼與設定存在", () => {
-  ok(gas.call("importTimetable", { rows: [[4, 3, 1, 1, "陳老師", "國語"], [4, 3, 1, 2, "林老師", "數學"]] }, adminToken));
+  const sem = ok(gas.call("init", {}, adminToken)).semesters[0];
+  assert.strictEqual(sem.label, "115 學年度第 1 學期");
+  assert.strictEqual(sem.startDate, "2026-08-01");
+  assert.strictEqual(sem.endDate, "2027-01-31");
+  assert.strictEqual(gas.call("importTimetable", { rows: [[4, 3, 1, 1, "x", "y"]] }, adminToken).ok, false); // 沒指定學期
+  ok(gas.call("importTimetable", { semesterId: sem.id, rows: [[4, 3, 1, 1, "陳老師", "國語"], [4, 3, 1, 2, "林老師", "數學"]] }, adminToken));
   const d = ok(gas.call("init", {}, patrolToken));
   assert.deepStrictEqual(d.timetable[0], [4, 3, 1, 1, "陳老師", "國語"]);
   assert.strictEqual(d.codes.length, 8);
@@ -98,6 +103,60 @@ test("設定與事實代碼可修改", () => {
   const codes = ok(gas.call("saveCodes", { codes: [{ code: "A-1", label: "正常", fact: "按表上課" }, { code: "B-1", label: "專心", fact: "專心" }] }, adminToken));
   assert.strictEqual(codes.length, 2);
   assert.strictEqual(gas.call("saveCodes", { codes: [{ code: "A-1", label: "x" }, { code: "A-1", label: "y" }] }, adminToken).ok, false);
+});
+
+test("學期：新增、不可重疊、各學期課表分開、刪除", () => {
+  const first = ok(gas.call("init", {}, adminToken)).semesters[0];
+  assert.strictEqual(gas.call("saveSemester", { label: "115 學年度第 2 學期", startDate: "2027-01-15", endDate: "2027-07-31" }, adminToken).ok, false);
+  const sems = ok(gas.call("saveSemester", { label: "115 學年度第 2 學期", startDate: "2027-02-01", endDate: "2027-07-31" }, adminToken));
+  assert.strictEqual(sems.length, 2);
+  assert.strictEqual(sems[0].label, "115 學年度第 2 學期"); // 新的在前
+  const second = sems[0];
+  ok(gas.call("importTimetable", { semesterId: second.id, rows: [[1, 1, 1, 1, "新老師", "英語"]] }, adminToken));
+  assert.strictEqual(ok(gas.call("getTimetable", { semesterId: first.id }, patrolToken)).length, 2);
+  assert.deepStrictEqual(ok(gas.call("getTimetable", { semesterId: second.id }, patrolToken)), [[1, 1, 1, 1, "新老師", "英語"]]);
+  // init 取今天（2026 年 12 月）所在學期的課表
+  const d = ok(gas.call("init", {}, patrolToken));
+  assert.strictEqual(d.timetableSemesterId, first.id);
+  assert.strictEqual(d.timetable.length, 2);
+  ok(gas.call("saveSemester", { id: second.id, label: "115 學年度第 2 學期", startDate: "2027-02-02", endDate: "2027-07-30" }, adminToken));
+  const after = ok(gas.call("deleteSemester", { id: second.id }, adminToken));
+  assert.strictEqual(after.length, 1);
+  assert.strictEqual(ok(gas.call("getTimetable", { semesterId: second.id }, adminToken)).length, 0);
+  assert.strictEqual(gas.call("deleteSemester", { id: first.id }, adminToken).ok, false); // 至少保留一個
+  assert.strictEqual(gas.call("saveSemester", { label: "x", startDate: "2027-02-01", endDate: "2027-07-31" }, patrolToken).ok, false);
+});
+
+test("自行註冊：未設註冊碼不開放；註冊碼錯誤被拒；成功後為巡堂人員", () => {
+  assert.strictEqual(ok(gas.call("bootstrap")).signupEnabled, false);
+  assert.strictEqual(gas.call("register", { code: "", username: "z1", name: "趙主任", password: "abcdef" }).ok, false);
+  ok(gas.call("saveSettings", { signupCode: "hz2026" }, adminToken));
+  assert.strictEqual(ok(gas.call("bootstrap")).signupEnabled, true);
+  assert.strictEqual(gas.call("register", { code: "wrong", username: "z1", name: "趙主任", password: "abcdef" }).ok, false);
+  assert.strictEqual(gas.call("register", { code: "hz2026", username: "admin", name: "x", password: "abcdef" }).ok, false);
+  const r = ok(gas.call("register", { code: "hz2026", username: "z1", name: "趙主任", title: "輔導主任", password: "abcdef" }));
+  assert.strictEqual(r.user.role, "patrol");
+  assert.strictEqual(r.user.title, "輔導主任");
+  ok(gas.call("login", { username: "z1", password: "abcdef" }));
+  // 註冊碼只有管理員看得到
+  assert.strictEqual(ok(gas.call("init", {}, r.token)).settings.signupCode, undefined);
+  assert.strictEqual(ok(gas.call("init", {}, adminToken)).settings.signupCode, "hz2026");
+});
+
+test("舊版資料升級：沒有學期欄位的課表自動歸到第一個學期", () => {
+  const { createGas } = require("./gasMock");
+  const old = createGas();
+  // 模擬舊版：先建立分頁，再拿掉 Semesters、把課表改成舊表頭（沒有 semesterId）
+  old.call("bootstrap");
+  old.sheets.delete("Semesters");
+  const tt = old.sheets.get("Timetable");
+  tt._data.length = 0;
+  tt._data.push(["weekday", "period", "grade", "classNo", "teacher", "subject"], ["2", "1", "3", "4", "舊老師", "數學"]);
+  const t = ok(old.call("setupAdmin", { username: "a", name: "a", password: "secret1" })).token;
+  const d = ok(old.call("init", {}, t));
+  assert.strictEqual(d.semesters.length, 1);
+  assert.deepStrictEqual(d.timetable, [[2, 1, 3, 4, "舊老師", "數學"]]);
+  assert.strictEqual(tt._data[0][6], "semesterId");
 });
 
 test("停用帳號後無法使用；重設密碼生效；變更密碼", () => {
