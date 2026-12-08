@@ -1,0 +1,985 @@
+"use strict";
+
+/* ============================================================
+ * 巡堂紀錄系統 前端
+ * 後端：Google Apps Script（gas/Code.gs），網址設定於 config.js
+ * ============================================================ */
+
+const API_URL = window.PATROL_API_URL || "";
+const TOKEN_KEY = "patrol.token";
+const WEEKDAY_NAMES = ["日", "一", "二", "三", "四", "五", "六"];
+const GRADE_NAMES = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+// 視為「正常」的代碼；其餘代碼（A-3、B-2、B-3、C 類…）在畫面與查詢中標示為需關注。
+const NORMAL_CODES = new Set(["A-1", "A-2", "B-1"]);
+// 依目前時間預選節次（只是預設值，老師仍可自行點選）。
+const PERIOD_TIMES = [
+  [1, "08:00", "09:25"], [2, "09:25", "10:25"], [3, "10:25", "11:15"], [4, "11:15", "12:30"],
+  [5, "12:30", "14:15"], [6, "14:15", "15:15"], [7, "15:15", "17:00"],
+];
+
+const state = {
+  token: localStorage.getItem(TOKEN_KEY) || "",
+  user: null,
+  settings: {},
+  codes: [],
+  users: [],
+  tt: new Map(),          // "週|節|年|班" → { teacher, subject }
+  classes: [],            // [{ grade, classNo }]
+  maxPeriod: 7,
+  date: "",
+  period: 1,
+  dayRecords: [],
+  dayRecordsDate: "",
+  form: null,
+  timetablePending: null,
+};
+
+/* ---------------- 小工具 ---------------- */
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function pad2(n) { return String(n).padStart(2, "0"); }
+function todayStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+function thisMonth() { return todayStr().slice(0, 7); }
+function weekdayOf(dateStr) { return new Date(dateStr + "T00:00:00").getDay(); }
+function monthRange(month) { return { from: `${month}-01`, to: `${month}-31` }; }
+function className(grade, classNo) { return `${grade}-${classNo}`; }
+function codesOf(rec) { return rec.codes ? rec.codes.split(",").filter(Boolean) : []; }
+function isFlagged(rec) { return codesOf(rec).some((c) => !NORMAL_CODES.has(c)); }
+function userLabel(u) { return u ? `${u.title ? u.title + " " : ""}${u.name}` : ""; }
+
+let toastTimer = null;
+function toast(msg, isError = false) {
+  const el = $("#toast");
+  el.textContent = msg;
+  el.classList.toggle("error", isError);
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, isError ? 4500 : 2200);
+}
+
+let busyCount = 0;
+function setBusy(on) {
+  busyCount += on ? 1 : -1;
+  $("#busy").hidden = busyCount <= 0;
+}
+
+async function api(action, payload = {}, { quiet = false } = {}) {
+  if (!quiet) setBusy(true);
+  try {
+    let res;
+    try {
+      res = await fetch(API_URL, { method: "POST", body: JSON.stringify({ action, payload, token: state.token }) });
+    } catch (err) {
+      throw new Error("無法連線到伺服器，請確認網路是否正常");
+    }
+    const body = await res.json().catch(() => ({ ok: false, error: `伺服器回應格式錯誤（HTTP ${res.status}）` }));
+    if (!body.ok) {
+      if (body.code === "AUTH") {
+        logoutLocal();
+        throw new Error(body.error || "請重新登入");
+      }
+      throw new Error(body.error || "操作失敗");
+    }
+    return body.data;
+  } finally {
+    if (!quiet) setBusy(false);
+  }
+}
+
+function formData(form) {
+  const o = {};
+  new FormData(form).forEach((v, k) => { o[k] = typeof v === "string" ? v.trim() : v; });
+  return o;
+}
+
+function showFormError(form, msg) {
+  const el = $("[data-error]", form);
+  if (el) el.textContent = msg || "";
+}
+
+/* ---------------- 啟動與登入 ---------------- */
+
+function showView(id) {
+  ["viewLogin", "viewSetup", "viewConfig", "app"].forEach((v) => { $("#" + v).hidden = v !== id; });
+}
+
+async function start() {
+  if (!API_URL) { showView("viewConfig"); return; }
+  if (state.token) {
+    try {
+      await loadInit();
+      enterApp();
+      return;
+    } catch (err) {
+      if (state.token) { toast(err.message, true); }
+    }
+  }
+  try {
+    const b = await api("bootstrap");
+    $$("[data-school]").forEach((el) => { el.textContent = b.schoolName || ""; });
+    showView(b.needsSetup ? "viewSetup" : "viewLogin");
+  } catch (err) {
+    showView("viewLogin");
+    toast(err.message, true);
+  }
+}
+
+function logoutLocal() {
+  state.token = "";
+  localStorage.removeItem(TOKEN_KEY);
+  state.user = null;
+  showView("viewLogin");
+}
+
+async function afterAuth(result) {
+  state.token = result.token;
+  localStorage.setItem(TOKEN_KEY, result.token);
+  await loadInit();
+  enterApp();
+}
+
+$("#loginForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const form = e.target;
+  showFormError(form, "");
+  try {
+    await afterAuth(await api("login", formData(form)));
+    form.reset();
+  } catch (err) { showFormError(form, err.message); }
+});
+
+$("#setupForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const form = e.target;
+  showFormError(form, "");
+  try {
+    await afterAuth(await api("setupAdmin", formData(form)));
+  } catch (err) { showFormError(form, err.message); }
+});
+
+async function loadInit() {
+  const d = await api("init");
+  state.user = d.user;
+  state.settings = d.settings;
+  state.codes = d.codes;
+  state.users = d.users;
+  setTimetable(d.timetable);
+}
+
+function setTimetable(rows) {
+  state.tt = new Map();
+  const cls = new Map();
+  let maxP = 0;
+  rows.forEach(([wd, p, g, c, teacher, subject]) => {
+    state.tt.set(`${wd}|${p}|${g}|${c}`, { teacher, subject });
+    cls.set(`${g}|${c}`, { grade: g, classNo: c });
+    if (p > maxP) maxP = p;
+  });
+  state.classes = Array.from(cls.values()).sort((a, b) => a.grade - b.grade || a.classNo - b.classNo);
+  state.maxPeriod = maxP || 7;
+  state.ttRows = rows;
+}
+
+function lookupTT(dateStr, period, grade, classNo) {
+  return state.tt.get(`${weekdayOf(dateStr)}|${period}|${grade}|${classNo}`) || null;
+}
+
+function enterApp() {
+  showView("app");
+  const u = state.user;
+  $("#topUser").textContent = `${state.settings.schoolName}・${userLabel(u)}`;
+  $("[data-admin]").hidden = u.role !== "admin";
+  $("#meName").textContent = userLabel(u);
+  $("#meInfo").textContent = `帳號：${u.username}・${u.role === "admin" ? "管理員" : "巡堂人員"}`;
+  // 換人登入時清掉上一位使用者的畫面狀態
+  $$("#adminNav button").forEach((b) => b.classList.toggle("active", b.dataset.sub === "report"));
+  $("#qUser").innerHTML = "";
+  state.dayRecords = [];
+  state.dayRecordsDate = "";
+  if (!state.date) state.date = todayStr();
+  $("#pDate").value = state.date;
+  state.period = guessPeriod();
+  switchTab("Patrol");
+}
+
+function guessPeriod() {
+  const saved = Number(sessionStorage.getItem("patrol.period"));
+  if (saved) return Math.min(saved, state.maxPeriod);
+  const d = new Date();
+  const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  const hit = PERIOD_TIMES.find(([, s, e]) => hm >= s && hm < e);
+  return hit ? Math.min(hit[0], state.maxPeriod) : 1;
+}
+
+/* ---------------- 分頁切換 ---------------- */
+
+function switchTab(name) {
+  $$(".tab").forEach((t) => { t.hidden = t.id !== "tab" + name; });
+  $$("#tabbar button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+  window.scrollTo(0, 0);
+  if (name === "Patrol") loadDay(true);
+  if (name === "Mine") loadMine();
+  if (name === "Admin") switchSub($("#adminNav .active")?.dataset.sub || "report");
+}
+
+$("#tabbar").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-tab]");
+  if (b) switchTab(b.dataset.tab);
+});
+
+/* ---------------- 巡堂 ---------------- */
+
+$("#pDate").addEventListener("change", (e) => {
+  state.date = e.target.value || todayStr();
+  loadDay(true);
+});
+
+async function loadDay(force) {
+  if (force || state.dayRecordsDate !== state.date) {
+    renderPatrol();
+    try {
+      state.dayRecords = await api("getDay", { date: state.date }, { quiet: state.dayRecords.length > 0 });
+      state.dayRecordsDate = state.date;
+    } catch (err) { toast(err.message, true); }
+  }
+  renderPatrol();
+}
+
+// 預設值班：依帳號職稱自動對應；管理員在「值班」頁手動指定的人優先。
+const DEFAULT_DUTY_TITLES = { 1: "教務主任", 2: "總務主任", 3: "輔導主任", 4: "學務主任", 5: "教學組長" };
+
+function dutyUser(weekday) {
+  let duty = {};
+  try { duty = JSON.parse(state.settings.duty || "{}"); } catch (e) { /* ignore */ }
+  const active = state.users.filter((u) => u.active);
+  return active.find((u) => u.id === duty[weekday])
+    || active.find((u) => u.title === DEFAULT_DUTY_TITLES[weekday])
+    || null;
+}
+
+function recordsFor(period) {
+  return state.dayRecords.filter((r) => r.date === state.date && r.period === period);
+}
+
+function recordForClass(period, grade, classNo) {
+  const list = recordsFor(period).filter((r) => r.grade === grade && r.classNo === classNo);
+  return list.find((r) => r.userId === state.user.id) || list[0] || null;
+}
+
+function renderPatrol() {
+  const wd = weekdayOf(state.date);
+  $("#pWeekday").textContent = "週" + WEEKDAY_NAMES[wd];
+  const duty = dutyUser(wd);
+  const dutyEl = $("#pDuty");
+  if (wd === 0 || wd === 6) {
+    dutyEl.textContent = "假日沒有課表資料";
+    dutyEl.className = "duty other";
+  } else if (duty) {
+    const mine = duty.id === state.user.id;
+    dutyEl.innerHTML = `本日值班：<strong>${esc(userLabel(duty))}</strong>${mine ? "" : "（您目前為代巡，紀錄會記在您的名下）"}`;
+    dutyEl.className = mine ? "duty" : "duty other";
+  } else {
+    dutyEl.textContent = "本日未設定值班人員";
+    dutyEl.className = "duty";
+  }
+
+  const periodsEl = $("#pPeriods");
+  periodsEl.style.gridTemplateColumns = `repeat(${state.maxPeriod}, 1fr)`;
+  periodsEl.innerHTML = Array.from({ length: state.maxPeriod }, (_, i) => {
+    const p = i + 1;
+    const n = new Set(recordsFor(p).map((r) => `${r.grade}-${r.classNo}`)).size;
+    return `<button data-p="${p}" class="${p === state.period ? "active" : ""}">${p}<small>${n ? n + " 班" : "節"}</small></button>`;
+  }).join("");
+
+  const grid = $("#pGrid");
+  if (!state.classes.length) {
+    grid.innerHTML = `<div class="card empty">尚未匯入課表。${state.user.role === "admin" ? "請到「管理 → 課表」匯入。" : "請管理員先匯入課表。"}</div>`;
+    $("#pProgress").textContent = "";
+    $("#pBulk").hidden = true;
+    return;
+  }
+
+  let withClass = 0, doneWithClass = 0;
+  const grades = new Map();
+  state.classes.forEach((c) => {
+    if (!grades.has(c.grade)) grades.set(c.grade, []);
+    grades.get(c.grade).push(c);
+  });
+  let html = "";
+  grades.forEach((list, g) => {
+    html += `<div class="grade"><div class="grade-title">${GRADE_NAMES[g] || g} 年級</div><div class="classes">`;
+    list.forEach((c) => {
+      const tt = lookupTT(state.date, state.period, c.grade, c.classNo);
+      const rec = recordForClass(state.period, c.grade, c.classNo);
+      if (tt) { withClass++; if (rec) doneWithClass++; }
+      let cls = "cls", sub = tt ? tt.subject : "無課", mark = "";
+      if (rec) {
+        const flag = isFlagged(rec);
+        cls += flag ? " flag" : " done";
+        sub = codesOf(rec).join(" ") || "已記錄";
+        mark = flag ? "⚠" : "✓";
+      } else if (!tt) cls += " noclass";
+      html += `<button class="${cls}" data-g="${c.grade}" data-c="${c.classNo}"><div class="cn">${className(c.grade, c.classNo)}</div><div class="cs">${esc(sub)}</div>${mark ? `<span class="mark">${mark}</span>` : ""}</button>`;
+    });
+    html += "</div></div>";
+  });
+  grid.innerHTML = html;
+  $("#pProgress").textContent = `第 ${state.period} 節：本節有課 ${withClass} 班，已記錄 ${doneWithClass} 班`;
+  const remaining = withClass - doneWithClass;
+  $("#pBulk").hidden = remaining <= 0;
+  $("#pBulk").textContent = `其餘 ${remaining} 個有課班級全部記為正常（${defaultCodes().join("、")}）`;
+}
+
+$("#pPeriods").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-p]");
+  if (!b) return;
+  state.period = Number(b.dataset.p);
+  sessionStorage.setItem("patrol.period", state.period);
+  renderPatrol();
+});
+
+$("#pGrid").addEventListener("click", (e) => {
+  const b = e.target.closest("button.cls");
+  if (!b) return;
+  const grade = Number(b.dataset.g), classNo = Number(b.dataset.c);
+  const rec = recordForClass(state.period, grade, classNo);
+  if (rec && rec.userId !== state.user.id && state.user.role !== "admin") {
+    toast(`此班本節已由 ${rec.userName} 記錄`);
+    return;
+  }
+  const tt = lookupTT(state.date, state.period, grade, classNo);
+  openRecordForm(rec || {
+    date: state.date, period: state.period, grade, classNo,
+    subject: tt ? tt.subject : "", teacher: tt ? tt.teacher : "",
+    codes: defaultCodes().join(","), fact: "", note: "", liaison: "",
+  }, () => renderPatrol());
+});
+
+function defaultCodes() {
+  const out = [];
+  ["A", "B"].forEach((cat) => {
+    const c = state.codes.find((x) => x.category === cat);
+    if (c) out.push(c.code);
+  });
+  return out;
+}
+
+function composeFact(codes) {
+  return codes.map((c) => state.codes.find((x) => x.code === c)?.fact).filter(Boolean).join("\n");
+}
+
+$("#pBulk").addEventListener("click", async () => {
+  const codes = defaultCodes();
+  const targets = state.classes.filter((c) =>
+    lookupTT(state.date, state.period, c.grade, c.classNo) && !recordForClass(state.period, c.grade, c.classNo));
+  if (!targets.length) return;
+  const names = targets.map((c) => className(c.grade, c.classNo)).join("、");
+  if (!confirm(`將第 ${state.period} 節以下 ${targets.length} 個班級記為「${codes.join("、")}」：\n${names}\n\n確定嗎？`)) return;
+  const records = targets.map((c) => {
+    const tt = lookupTT(state.date, state.period, c.grade, c.classNo);
+    return {
+      date: state.date, period: state.period, grade: c.grade, classNo: c.classNo,
+      subject: tt.subject, teacher: tt.teacher, codes, fact: composeFact(codes), note: "", liaison: [],
+    };
+  });
+  try {
+    const saved = await api("saveRecords", { records });
+    mergeDayRecords(saved);
+    renderPatrol();
+    toast(`已記錄 ${saved.length} 個班級`);
+  } catch (err) { toast(err.message, true); }
+});
+
+function mergeDayRecords(saved) {
+  saved.forEach((r) => {
+    const i = state.dayRecords.findIndex((x) => x.id === r.id);
+    if (i >= 0) state.dayRecords[i] = r; else if (r.date === state.dayRecordsDate) state.dayRecords.push(r);
+  });
+}
+
+/* ---------------- 紀錄表單 ---------------- */
+
+function openRecordForm(rec, onDone) {
+  const codes = codesOf(rec);
+  state.form = {
+    rec, onDone,
+    codes: new Set(codes),
+    liaison: new Set((rec.liaison || "").split(",").filter(Boolean)),
+    autoFact: !rec.id || rec.fact === composeFact(codes),
+  };
+  const wd = weekdayOf(rec.date);
+  $("#fTitle").textContent = `${className(rec.grade, rec.classNo)}　第 ${rec.period} 節`;
+  $("#fSub").textContent = `${rec.date.slice(5).replace("-", "/")}（${WEEKDAY_NAMES[wd]}）${rec.id && rec.userId !== state.user.id ? "・巡堂人員：" + rec.userName : ""}`;
+  $("#fSubject").value = rec.subject || "";
+  $("#fTeacher").value = rec.teacher || "";
+  $("#fNote").value = rec.note || "";
+  $("#fFact").value = rec.id ? rec.fact : composeFact(codes);
+  $("#fDelete").hidden = !rec.id;
+  $("#fError").textContent = "";
+  renderFormChips();
+  $("#recSheet").hidden = false;
+}
+
+function renderFormChips() {
+  const f = state.form;
+  const cats = [["A", "教學（A 類，擇一）"], ["B", "學生（B 類，擇一）"], ["C", "其他狀況（C 類，可複選）"]];
+  const known = new Set(cats.map((c) => c[0]));
+  const extraCats = [...new Set(state.codes.map((c) => c.category))].filter((c) => !known.has(c));
+  extraCats.forEach((c) => cats.push([c, `${c} 類（可複選）`]));
+  $("#fCodes").innerHTML = cats.map(([cat, title]) => {
+    const list = state.codes.filter((c) => c.category === cat);
+    if (!list.length) return "";
+    return `<div class="code-group"><div class="field-label">${esc(title)}</div><div class="chips">${list.map((c) =>
+      `<button type="button" class="chip${f.codes.has(c.code) ? " on" : ""}${NORMAL_CODES.has(c.code) ? "" : " bad"}" data-code="${esc(c.code)}" data-cat="${esc(cat)}"><b>${esc(c.code)}</b>${esc(c.fact || c.label)}</button>`
+    ).join("")}</div></div>`;
+  }).join("");
+  const opts = (state.settings.liaisonOptions || "").split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+  $("#fLiaison").innerHTML = opts.map((o) =>
+    `<button type="button" class="chip${f.liaison.has(o) ? " on" : ""}" data-l="${esc(o)}">${esc(o)}</button>`).join("");
+}
+
+$("#fCodes").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-code]");
+  if (!b) return;
+  const f = state.form;
+  const code = b.dataset.code, cat = b.dataset.cat;
+  const single = cat === "A" || cat === "B";
+  if (f.codes.has(code)) {
+    f.codes.delete(code);
+  } else {
+    if (single) state.codes.filter((c) => c.category === cat).forEach((c) => f.codes.delete(c.code));
+    f.codes.add(code);
+  }
+  if (f.autoFact) $("#fFact").value = composeFact(orderedCodes(f.codes));
+  renderFormChips();
+});
+
+$("#fFact").addEventListener("input", () => { state.form.autoFact = false; });
+
+$("#fLiaison").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-l]");
+  if (!b) return;
+  const s = state.form.liaison;
+  s.has(b.dataset.l) ? s.delete(b.dataset.l) : s.add(b.dataset.l);
+  renderFormChips();
+});
+
+function orderedCodes(set) {
+  return state.codes.map((c) => c.code).filter((c) => set.has(c));
+}
+
+$("#fSave").addEventListener("click", async () => {
+  const f = state.form;
+  const codes = orderedCodes(f.codes);
+  if (!codes.length) { $("#fError").textContent = "請至少選擇一個事實代碼"; return; }
+  if (codes.some((c) => !NORMAL_CODES.has(c)) && !$("#fNote").value.trim()) {
+    if (!confirm("您選了需關注的代碼，但沒有填寫備註。\n建議記錄對象、時間、地點與處理情形。\n\n仍要直接儲存嗎？")) return;
+  }
+  const rec = {
+    id: f.rec.id || undefined,
+    date: f.rec.date, period: f.rec.period, grade: f.rec.grade, classNo: f.rec.classNo,
+    subject: $("#fSubject").value, teacher: $("#fTeacher").value,
+    codes, fact: $("#fFact").value, note: $("#fNote").value, liaison: [...f.liaison],
+  };
+  try {
+    const saved = await api("saveRecords", { records: [rec] });
+    mergeDayRecords(saved);
+    closeSheet("#recSheet");
+    toast(`已儲存 ${className(rec.grade, rec.classNo)}`);
+    f.onDone && f.onDone(saved[0]);
+  } catch (err) { $("#fError").textContent = err.message; }
+});
+
+$("#fDelete").addEventListener("click", async () => {
+  const f = state.form;
+  if (!confirm(`確定刪除 ${className(f.rec.grade, f.rec.classNo)} 第 ${f.rec.period} 節的紀錄？`)) return;
+  try {
+    await api("deleteRecord", { id: f.rec.id });
+    state.dayRecords = state.dayRecords.filter((r) => r.id !== f.rec.id);
+    closeSheet("#recSheet");
+    toast("已刪除");
+    f.onDone && f.onDone(null);
+  } catch (err) { $("#fError").textContent = err.message; }
+});
+
+function closeSheet(sel) { $(sel).hidden = true; }
+$$(".sheet-backdrop").forEach((bd) => {
+  bd.addEventListener("click", (e) => {
+    if (e.target === bd || e.target.closest("[data-close]")) bd.hidden = true;
+  });
+});
+
+/* ---------------- 紀錄清單（我的紀錄／紀錄查詢） ---------------- */
+
+function renderRecordList(container, records, { showUser = false } = {}) {
+  if (!records.length) { container.innerHTML = `<div class="card empty">沒有紀錄</div>`; return; }
+  const byDate = new Map();
+  records.forEach((r) => {
+    if (!byDate.has(r.date)) byDate.set(r.date, []);
+    byDate.get(r.date).push(r);
+  });
+  let html = "";
+  [...byDate.keys()].sort().reverse().forEach((d) => {
+    const list = byDate.get(d);
+    html += `<div class="day-group"><div class="day-title">${d.slice(5).replace("-", "/")}（${WEEKDAY_NAMES[weekdayOf(d)]}）・${list.length} 筆</div>`;
+    list.forEach((r) => {
+      const extra = [r.note, r.liaison ? "會辦：" + r.liaison.replace(/,/g, "、") : ""].filter(Boolean).join("　");
+      html += `<div class="rec${isFlagged(r) ? " flag" : ""}" data-id="${esc(r.id)}">
+        <div class="rc">${className(r.grade, r.classNo)}<div class="rm">第${r.period}節</div></div>
+        <div class="rd"><div>${esc(codesOf(r).join(" "))}　${esc(r.subject)}　${esc(r.teacher)}</div>
+        ${extra ? `<div class="rm">${esc(extra)}</div>` : ""}
+        ${showUser ? `<div class="rm">${esc(r.userName)}</div>` : ""}</div></div>`;
+    });
+    html += "</div>";
+  });
+  container.innerHTML = html;
+  container.onclick = (e) => {
+    const el = e.target.closest(".rec");
+    if (!el) return;
+    const rec = records.find((r) => r.id === el.dataset.id);
+    if (rec.userId !== state.user.id && state.user.role !== "admin") return;
+    openRecordForm(rec, (saved) => {
+      const i = records.findIndex((r) => r.id === rec.id);
+      if (saved) records[i] = saved; else records.splice(i, 1);
+      renderRecordList(container, records, { showUser });
+      state.dayRecordsDate = "";
+    });
+  };
+}
+
+$("#mMonth").addEventListener("change", loadMine);
+async function loadMine() {
+  if (!$("#mMonth").value) $("#mMonth").value = thisMonth();
+  try {
+    const recs = await api("listRecords", monthRange($("#mMonth").value));
+    renderRecordList($("#mList"), recs);
+  } catch (err) { toast(err.message, true); }
+}
+
+/* ---------------- 管理 ---------------- */
+
+$("#adminNav").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-sub]");
+  if (b) switchSub(b.dataset.sub);
+});
+
+function switchSub(name) {
+  $$("#adminNav button").forEach((b) => b.classList.toggle("active", b.dataset.sub === name));
+  $$("#tabAdmin .sub").forEach((s) => { s.hidden = s.dataset.sub !== name; });
+  ({ report: initReport, records: loadQuery, users: loadUsers, duty: renderDuty, timetable: renderTimetableInfo, settings: renderSettings })[name]();
+}
+
+function userOptions(includeAll, allLabel) {
+  const list = state.users.filter((u) => u.active);
+  return (includeAll ? `<option value="">${allLabel}</option>` : "") +
+    list.map((u) => `<option value="${esc(u.id)}">${esc(userLabel(u))}</option>`).join("");
+}
+
+/* 紀錄查詢 */
+function initQueryFilters() {
+  if (!$("#qMonth").value) $("#qMonth").value = thisMonth();
+  if (!$("#qUser").options.length) $("#qUser").innerHTML = userOptions(true, "全部人員");
+}
+["#qMonth", "#qUser", "#qAbnormal"].forEach((s) => $(s).addEventListener("change", loadQuery));
+async function loadQuery() {
+  initQueryFilters();
+  try {
+    let recs = await api("listRecords", { ...monthRange($("#qMonth").value), userId: $("#qUser").value });
+    if ($("#qAbnormal").checked) recs = recs.filter(isFlagged);
+    renderRecordList($("#qList"), recs, { showUser: true });
+  } catch (err) { toast(err.message, true); }
+}
+
+/* 帳號 */
+let usersCache = [];
+async function loadUsers() {
+  try {
+    usersCache = await api("listUsers");
+    $("#uList").innerHTML = usersCache.map((u) => `
+      <div class="list-item">
+        <div><strong>${esc(u.name)}</strong>${u.title ? `　${esc(u.title)}` : ""}
+          ${u.role === "admin" ? '<span class="tag admin">管理員</span>' : ""}${u.active ? "" : '<span class="tag off">停用</span>'}
+          <div class="muted">帳號：${esc(u.username)}</div></div>
+        <button class="btn sm" data-uid="${esc(u.id)}">編輯</button>
+      </div>`).join("") || `<div class="empty">尚無帳號</div>`;
+  } catch (err) { toast(err.message, true); }
+}
+
+$("#uAdd").addEventListener("click", () => openUserForm(null));
+$("#uList").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-uid]");
+  if (b) openUserForm(usersCache.find((u) => u.id === b.dataset.uid));
+});
+
+let editingUser = null;
+function openUserForm(u) {
+  editingUser = u;
+  const form = $("#userForm");
+  form.reset();
+  showFormError(form, "");
+  $("#uTitle").textContent = u ? "編輯帳號" : "新增帳號";
+  $("#uPwLabel").textContent = u ? "重設密碼（不改請留空）" : "密碼（至少 6 字元）";
+  $("#uActiveWrap").hidden = !u;
+  if (u) {
+    form.username.value = u.username;
+    form.name.value = u.name;
+    form.title.value = u.title;
+    form.role.value = u.role;
+    form.active.checked = u.active;
+  }
+  $("#userSheet").hidden = false;
+}
+
+$("#userForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const form = e.target;
+  const d = formData(form);
+  const payload = { ...d, active: editingUser ? form.active.checked : true };
+  if (editingUser) payload.id = editingUser.id;
+  if (!payload.password) delete payload.password;
+  try {
+    await api("saveUser", payload);
+    closeSheet("#userSheet");
+    toast("已儲存帳號");
+    await loadUsers();
+    state.users = (await api("init", {}, { quiet: true })).users;
+    $("#qUser").innerHTML = "";
+  } catch (err) { showFormError(form, err.message); }
+});
+
+/* 值班 */
+function renderDuty() {
+  $("#dList").innerHTML = [1, 2, 3, 4, 5].map((wd) => `
+    <label>星期${WEEKDAY_NAMES[wd]}（預設：${DEFAULT_DUTY_TITLES[wd]}）<select data-wd="${wd}"><option value="">（未指定）</option>${userOptions(false)}</select></label>`).join("");
+  $$("#dList select").forEach((s) => { s.value = dutyUser(Number(s.dataset.wd))?.id || ""; });
+}
+
+$("#dSave").addEventListener("click", async () => {
+  const duty = {};
+  $$("#dList select").forEach((s) => { if (s.value) duty[s.dataset.wd] = s.value; });
+  try {
+    state.settings = await api("saveSettings", { duty: JSON.stringify(duty) });
+    toast("已儲存值班表");
+  } catch (err) { toast(err.message, true); }
+});
+
+/* 設定 */
+function renderSettings() {
+  const s = state.settings;
+  $("#sSchool").value = s.schoolName || "";
+  $("#sSemester").value = s.semesterLabel || "";
+  $("#sNotes").value = s.reportNotes || "";
+  $("#sSign").value = s.signTitles || "";
+  $("#sLiaison").value = s.liaisonOptions || "";
+  renderCodeEditor(state.codes);
+}
+
+$("#sSave").addEventListener("click", async () => {
+  try {
+    state.settings = await api("saveSettings", {
+      schoolName: $("#sSchool").value.trim(), semesterLabel: $("#sSemester").value.trim(),
+      reportNotes: $("#sNotes").value.trim(), signTitles: $("#sSign").value.trim(), liaisonOptions: $("#sLiaison").value.trim(),
+    });
+    $("#topUser").textContent = `${state.settings.schoolName}・${userLabel(state.user)}`;
+    toast("已儲存設定");
+  } catch (err) { toast(err.message, true); }
+});
+
+function renderCodeEditor(codes) {
+  $("#cList").innerHTML = `<div class="code-edit muted"><span>代碼</span><span>說明（報表下方）</span><span>記錄文字</span><span></span></div>` +
+    codes.map((c) => `<div class="code-edit">
+      <input data-k="code" value="${esc(c.code)}"><input data-k="label" value="${esc(c.label)}"><input data-k="fact" value="${esc(c.fact)}">
+      <button class="icon-btn" data-del title="刪除">✕</button></div>`).join("");
+}
+function readCodeEditor() {
+  return $$("#cList .code-edit").filter((row) => $("input", row)).map((row) => {
+    const o = {};
+    $$("input", row).forEach((i) => { o[i.dataset.k] = i.value.trim(); });
+    o.category = (o.code[0] || "").toUpperCase();
+    return o;
+  });
+}
+$("#cList").addEventListener("click", (e) => {
+  if (e.target.closest("[data-del]")) e.target.closest(".code-edit").remove();
+});
+$("#cAdd").addEventListener("click", () => {
+  renderCodeEditor([...readCodeEditor(), { code: "", label: "", fact: "" }]);
+});
+$("#cSave").addEventListener("click", async () => {
+  try {
+    state.codes = await api("saveCodes", { codes: readCodeEditor().filter((c) => c.code || c.label) });
+    renderCodeEditor(state.codes);
+    toast("已儲存事實代碼");
+  } catch (err) { toast(err.message, true); }
+});
+
+/* ---------------- 課表匯入 ---------------- */
+
+const CN_NUM = { "零": 0, "〇": 0, "一": 1, "二": 2, "兩": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10, "日": 7, "天": 7 };
+function parseNum(s) {
+  s = String(s ?? "").trim();
+  const m = s.match(/\d+/);
+  if (m) return Number(m[0]);
+  const chars = s.replace(/[第週周星期年級班節禮拜]/g, "");
+  if (!chars) return NaN;
+  if (chars === "十") return 10;
+  if (chars.startsWith("十")) return 10 + (CN_NUM[chars[1]] || 0);
+  if (chars.length === 2 && chars[1] === "十") return CN_NUM[chars[0]] * 10;
+  if (chars.length === 3 && chars[1] === "十") return CN_NUM[chars[0]] * 10 + CN_NUM[chars[2]];
+  return CN_NUM[chars[0]] ?? NaN;
+}
+function parseWeekday(s) {
+  const t = String(s ?? "").trim().toLowerCase();
+  const en = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"].findIndex((d) => t.startsWith(d));
+  if (en >= 0) return en;
+  return parseNum(t);
+}
+
+function parseCSV(text) {
+  const rows = [];
+  let row = [], cell = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) {
+      if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; }
+      else cell += ch;
+    } else if (ch === '"') q = true;
+    else if (ch === ",") { row.push(cell); cell = ""; }
+    else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      row.push(cell); rows.push(row); row = []; cell = "";
+    } else cell += ch;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter((r) => r.some((c) => String(c).trim()));
+}
+
+function decodeText(buf) {
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(buf).replace(/^﻿/, ""); }
+  catch (e) { return new TextDecoder("big5").decode(buf); }
+}
+
+function loadSheetJS() {
+  if (window.XLSX) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = "https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js";
+    s.onload = resolve;
+    s.onerror = () => reject(new Error("無法載入 Excel 讀取元件，請改用 CSV 檔"));
+    document.head.appendChild(s);
+  });
+}
+
+const TT_FIELDS = [
+  ["weekday", /星期|週次|週別|weekday|day/i, "星期"],
+  ["period", /節/, "節次"],
+  ["grade", /年級/, "年級"],
+  ["classNo", /班/, "班級"],
+  ["teacher", /教師|老師|teacher/i, "教師姓名"],
+  ["subject", /課程|科目|課名|subject/i, "課程名稱"],
+];
+
+function parseTimetable(rows) {
+  const header = rows[0].map((h) => String(h).trim());
+  const idx = {}, used = new Set();
+  TT_FIELDS.forEach(([key, re]) => {
+    const i = header.findIndex((h, j) => !used.has(j) && re.test(h));
+    if (i >= 0) { idx[key] = i; used.add(i); }
+  });
+  const missing = TT_FIELDS.filter(([k]) => idx[k] === undefined).map((f) => f[2]);
+  if (missing.length) throw new Error(`找不到這些欄位：${missing.join("、")}。目前的表頭是：${header.join("、")}`);
+  const out = [], errors = [], seen = new Map();
+  rows.slice(1).forEach((r, n) => {
+    const wd = parseWeekday(r[idx.weekday]), p = parseNum(r[idx.period]), g = parseNum(r[idx.grade]), c = parseNum(r[idx.classNo]);
+    if (!(wd >= 1 && wd <= 5) || !(p >= 1 && p <= 10) || !(g >= 1) || !(c >= 1)) {
+      errors.push(`第 ${n + 2} 列：${r.join(" / ")}`);
+      return;
+    }
+    const key = `${wd}|${p}|${g}|${c}`;
+    const teacher = String(r[idx.teacher] ?? "").trim(), subject = String(r[idx.subject] ?? "").trim();
+    if (seen.has(key)) {
+      // 同一班同一節有兩筆（例如分組上課）：合併教師與科目。
+      const prev = out[seen.get(key)];
+      if (teacher && !prev[4].split("、").includes(teacher)) prev[4] += "、" + teacher;
+      if (subject && !prev[5].split("、").includes(subject)) prev[5] += "、" + subject;
+      return;
+    }
+    seen.set(key, out.length);
+    out.push([wd, p, g, c, teacher, subject]);
+  });
+  return { rows: out, errors };
+}
+
+$("#tFile").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const prev = $("#tPreview");
+  prev.innerHTML = "";
+  try {
+    const buf = await file.arrayBuffer();
+    let rows;
+    if (/\.xlsx?$/i.test(file.name)) {
+      await loadSheetJS();
+      const wb = window.XLSX.read(buf, { type: "array" });
+      rows = window.XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: "", raw: false });
+    } else {
+      rows = parseCSV(decodeText(buf));
+    }
+    if (rows.length < 2) throw new Error("檔案沒有資料");
+    const result = parseTimetable(rows);
+    state.timetablePending = result.rows;
+    const classes = new Map();
+    result.rows.forEach(([, , g, c]) => classes.set(`${g}-${c}`, g));
+    const perGrade = {};
+    classes.forEach((g) => { perGrade[g] = (perGrade[g] || 0) + 1; });
+    prev.innerHTML = `
+      <p>讀取到 <strong>${result.rows.length}</strong> 筆課程、<strong>${classes.size}</strong> 個班級：
+      ${Object.keys(perGrade).sort().map((g) => `${GRADE_NAMES[g] || g}年級 ${perGrade[g]} 班`).join("、")}</p>
+      <table class="simple"><tr><th>星期</th><th>節</th><th>班級</th><th>科目</th><th>教師</th></tr>
+      ${result.rows.slice(0, 5).map((r) => `<tr><td>${WEEKDAY_NAMES[r[0]]}</td><td>${r[1]}</td><td>${r[2]}-${r[3]}</td><td>${esc(r[5])}</td><td>${esc(r[4])}</td></tr>`).join("")}
+      <tr><td colspan="5" class="muted">…（只顯示前 5 筆）</td></tr></table>
+      ${result.errors.length ? `<p class="form-error">有 ${result.errors.length} 列無法辨識，將略過：<br>${result.errors.slice(0, 5).map(esc).join("<br>")}</p>` : ""}
+      <button class="btn primary block" id="tConfirm">確認匯入（取代目前課表）</button>`;
+  } catch (err) {
+    state.timetablePending = null;
+    prev.innerHTML = `<p class="form-error">${esc(err.message)}</p>`;
+  }
+});
+
+$("#tPreview").addEventListener("click", async (e) => {
+  if (!e.target.closest("#tConfirm") || !state.timetablePending) return;
+  try {
+    const n = await api("importTimetable", { rows: state.timetablePending });
+    setTimetable(state.timetablePending);
+    state.timetablePending = null;
+    $("#tPreview").innerHTML = `<p>✓ 已匯入 ${n} 筆課程。</p>`;
+    $("#tFile").value = "";
+    renderTimetableInfo();
+  } catch (err) { toast(err.message, true); }
+});
+
+function renderTimetableInfo() {
+  const el = $("#tCurrent");
+  if (!state.classes.length) { el.innerHTML = `<p class="muted">尚未匯入課表。</p>`; return; }
+  el.innerHTML = `<p class="muted">共 ${state.ttRows.length} 筆課程、${state.classes.length} 個班級。選擇班級查看週課表：</p>
+    <select id="tClass">${state.classes.map((c) => `<option value="${c.grade}|${c.classNo}">${className(c.grade, c.classNo)}</option>`).join("")}</select>
+    <div id="tGrid" style="overflow-x:auto;margin-top:8px"></div>`;
+  const draw = () => {
+    const [g, c] = $("#tClass").value.split("|").map(Number);
+    let html = `<table class="simple"><tr><th>節</th>${[1, 2, 3, 4, 5].map((d) => `<th>${WEEKDAY_NAMES[d]}</th>`).join("")}</tr>`;
+    for (let p = 1; p <= state.maxPeriod; p++) {
+      html += `<tr><td>${p}</td>${[1, 2, 3, 4, 5].map((d) => {
+        const t = state.tt.get(`${d}|${p}|${g}|${c}`);
+        return `<td>${t ? `${esc(t.subject)}<div class="muted">${esc(t.teacher)}</div>` : ""}</td>`;
+      }).join("")}</tr>`;
+    }
+    $("#tGrid").innerHTML = html + "</table>";
+  };
+  $("#tClass").addEventListener("change", draw);
+  draw();
+}
+
+/* ---------------- 月報表 ---------------- */
+
+function initReport() {
+  if (!$("#rMonth").value) $("#rMonth").value = thisMonth();
+  const cur = $("#rUser").value;
+  $("#rUser").innerHTML = userOptions(true, "全部人員（每人一份）");
+  $("#rUser").value = cur;
+}
+
+$("#rMake").addEventListener("click", async () => {
+  const month = $("#rMonth").value;
+  if (!month) { toast("請選擇月份", true); return; }
+  const userId = $("#rUser").value;
+  try {
+    const recs = await api("listRecords", { ...monthRange(month), userId });
+    let people;
+    if (userId) {
+      people = [state.users.find((u) => u.id === userId)];
+    } else {
+      const ids = [...new Set(recs.map((r) => r.userId))];
+      people = ids.map((id) => state.users.find((u) => u.id === id) || { id, name: recs.find((r) => r.userId === id).userName, title: "" });
+      if (!people.length) { toast("這個月份沒有任何巡堂紀錄", true); return; }
+    }
+    $("#printPages").innerHTML = people.map((p) => renderReportPage(month, p, recs.filter((r) => r.userId === p.id))).join("");
+    document.body.classList.add("printing");
+    $("#printView").hidden = false;
+    $("#app").hidden = true;
+    window.scrollTo(0, 0);
+  } catch (err) { toast(err.message, true); }
+});
+
+$("#printBack").addEventListener("click", () => {
+  document.body.classList.remove("printing");
+  $("#printView").hidden = true;
+  $("#app").hidden = false;
+});
+$("#printGo").addEventListener("click", () => window.print());
+
+function renderReportPage(month, person, recs) {
+  const s = state.settings;
+  const [y, m] = month.split("-").map(Number);
+  const roc = y - 1911;
+  const lastDay = new Date(y, m, 0).getDate();
+  const cols = [["日期", 8], ["星期", 6], ["節次", 7], ["班級", 6], ["上課科目", 11], ["任課教師", 9], ["事實<br>代碼", 7], ["教學事實記錄", 21], ["備註", 25]];
+  const body = recs.length ? recs.map((r) => {
+    const note = [r.note, r.liaison ? "會辦：" + r.liaison.replace(/,/g, "、") : ""].filter(Boolean).join("\n");
+    return `<tr><td>${Number(r.date.slice(5, 7))}/${Number(r.date.slice(8))}</td><td>${WEEKDAY_NAMES[weekdayOf(r.date)]}</td>
+      <td>第${r.period}節</td><td>${className(r.grade, r.classNo)}</td><td>${esc(r.subject)}</td><td>${esc(r.teacher)}</td>
+      <td class="pre">${esc(codesOf(r).join("\n"))}</td><td class="pre">${esc(r.fact)}</td><td class="pre l">${esc(note)}</td></tr>`;
+  }).join("") : `<tr class="rpt-empty"><td colspan="9">本月無巡堂紀錄</td></tr>`;
+
+  const legend = state.codes.map((c) => `<div>${esc(c.code)} ${esc(c.label)}</div>`).join("");
+  const notes = (s.reportNotes || "").split("\n").map((x) => x.trim()).filter(Boolean);
+  const titles = (s.signTitles || "").split(/[,，]/).map((x) => x.trim()).filter(Boolean);
+  const signCols = Math.max(titles.length, 1);
+
+  return `<div class="page">
+    <table class="rpt">
+      <colgroup>${cols.map(([, w]) => `<col style="width:${w}%">`).join("")}</colgroup>
+      <thead>
+        <tr><th colspan="9" class="rpt-title">${esc(s.schoolName)}　${esc(s.semesterLabel)}【巡堂記錄表】</th></tr>
+        <tr><th colspan="9" class="rpt-sub">巡堂人員：${esc(userLabel(person))}　　　期間：${roc} 年 ${m} 月 1 日至 ${m} 月 ${lastDay} 日　　　共 ${recs.length} 筆</th></tr>
+        <tr>${cols.map(([h]) => `<th class="h">${h}</th>`).join("")}</tr>
+      </thead>
+      <tbody>${body}</tbody>
+    </table>
+    <table class="rpt-foot">
+      <tr><td colspan="${signCols}">
+        說明：<ol class="notes"><li>事實代碼<div class="legend">${legend}</div></li>${notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ol>
+      </td></tr>
+      <tr class="sign-row">${titles.map((t) => `<td><span class="t">${esc(t)}</span></td>`).join("")}</tr>
+    </table>
+  </div>`;
+}
+
+/* ---------------- 帳號 ---------------- */
+
+$("#pwForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const form = e.target;
+  showFormError(form, "");
+  try {
+    await api("changePassword", formData(form));
+    form.reset();
+    toast("密碼已變更");
+  } catch (err) { showFormError(form, err.message); }
+});
+
+$("#logoutBtn").addEventListener("click", async () => {
+  if (!confirm("確定要登出嗎？")) return;
+  try { await api("logout"); } catch (e) { /* 即使失敗也清除本機登入 */ }
+  logoutLocal();
+});
+
+start();

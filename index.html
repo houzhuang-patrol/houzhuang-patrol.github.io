@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1B4F72">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>巡堂紀錄系統</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="toast" class="toast" hidden></div>
+  <div id="busy" class="busy" hidden><div class="spinner"></div></div>
+
+  <!-- 登入 / 首次設定 -->
+  <section id="viewLogin" class="auth" hidden>
+    <div class="auth-card">
+      <h1 class="auth-school" data-school></h1>
+      <h2>巡堂紀錄系統</h2>
+      <form id="loginForm" autocomplete="on">
+        <label>帳號<input name="username" autocomplete="username" autocapitalize="off" required></label>
+        <label>密碼<input name="password" type="password" autocomplete="current-password" required></label>
+        <p class="form-error" data-error></p>
+        <button class="btn primary block" type="submit">登入</button>
+      </form>
+    </div>
+  </section>
+
+  <section id="viewSetup" class="auth" hidden>
+    <div class="auth-card">
+      <h1 class="auth-school" data-school></h1>
+      <h2>首次使用：建立管理員帳號</h2>
+      <p class="muted">這是系統的第一個帳號，擁有管理權限（帳號管理、課表匯入、列印報表），也可以巡堂。</p>
+      <form id="setupForm">
+        <label>帳號<input name="username" autocapitalize="off" required></label>
+        <label>姓名<input name="name" required></label>
+        <label>職稱<input name="title" placeholder="例如：教學組長"></label>
+        <label>密碼（至少 6 字元）<input name="password" type="password" autocomplete="new-password" required></label>
+        <p class="form-error" data-error></p>
+        <button class="btn primary block" type="submit">建立並登入</button>
+      </form>
+    </div>
+  </section>
+
+  <section id="viewConfig" class="auth" hidden>
+    <div class="auth-card">
+      <h2>尚未設定後端網址</h2>
+      <p>請依照 <code>README.md</code> 部署 Google Apps Script，並把網址填入 <code>config.js</code>。</p>
+    </div>
+  </section>
+
+  <!-- 主畫面 -->
+  <div id="app" hidden>
+    <header class="topbar">
+      <div>
+        <div class="topbar-title">巡堂紀錄</div>
+        <div class="topbar-sub" id="topUser"></div>
+      </div>
+    </header>
+
+    <main>
+      <!-- 巡堂 -->
+      <section id="tabPatrol" class="tab">
+        <div class="card patrol-head">
+          <div class="row">
+            <label class="grow">日期<input type="date" id="pDate"></label>
+            <div class="weekday" id="pWeekday"></div>
+          </div>
+          <div class="duty" id="pDuty"></div>
+          <div class="periods" id="pPeriods"></div>
+          <div class="progress" id="pProgress"></div>
+        </div>
+        <div id="pGrid"></div>
+        <div class="bulk-bar">
+          <button class="btn success block" id="pBulk">其餘有課班級全部記為正常</button>
+        </div>
+      </section>
+
+      <!-- 我的紀錄 -->
+      <section id="tabMine" class="tab" hidden>
+        <div class="card">
+          <div class="row">
+            <label class="grow">月份<input type="month" id="mMonth"></label>
+          </div>
+        </div>
+        <div id="mList"></div>
+      </section>
+
+      <!-- 管理 -->
+      <section id="tabAdmin" class="tab" hidden>
+        <nav class="seg" id="adminNav">
+          <button data-sub="report" class="active">月報表</button>
+          <button data-sub="records">紀錄查詢</button>
+          <button data-sub="users">帳號</button>
+          <button data-sub="duty">值班</button>
+          <button data-sub="timetable">課表</button>
+          <button data-sub="settings">設定</button>
+        </nav>
+
+        <div class="sub" data-sub="report">
+          <div class="card">
+            <h3>列印月報表</h3>
+            <label>月份<input type="month" id="rMonth"></label>
+            <label>巡堂人員<select id="rUser"></select></label>
+            <button class="btn primary block" id="rMake">產生報表</button>
+            <p class="muted">每位巡堂人員一份，選「全部人員」會依序產生，每人自動換頁。按「列印」後可選擇印表機，或另存為 PDF。</p>
+          </div>
+        </div>
+
+        <div class="sub" data-sub="records" hidden>
+          <div class="card">
+            <div class="row wrap">
+              <label class="grow">月份<input type="month" id="qMonth"></label>
+              <label class="grow">巡堂人員<select id="qUser"></select></label>
+            </div>
+            <label class="check"><input type="checkbox" id="qAbnormal"> 只顯示需關注的紀錄（A-1、A-2、B-1 以外的代碼）</label>
+          </div>
+          <div id="qList"></div>
+        </div>
+
+        <div class="sub" data-sub="users" hidden>
+          <div class="card">
+            <div class="row between"><h3>帳號管理</h3><button class="btn primary sm" id="uAdd">＋ 新增帳號</button></div>
+            <div id="uList"></div>
+          </div>
+        </div>
+
+        <div class="sub" data-sub="duty" hidden>
+          <div class="card">
+            <h3>值班表</h3>
+            <p class="muted">系統會依帳號的職稱自動排好（一：教務主任、二：總務主任、三：輔導主任、四：學務主任、五：教學組長）。要換人時直接在下面改選，按「儲存值班表」即可。其他人也可以代巡，紀錄會記在實際登入的人名下。</p>
+            <div id="dList"></div>
+            <button class="btn primary block" id="dSave">儲存值班表</button>
+          </div>
+        </div>
+
+        <div class="sub" data-sub="timetable" hidden>
+          <div class="card">
+            <h3>匯入課表</h3>
+            <p class="muted">支援校務系統匯出的 CSV（Big5 或 UTF-8）或 Excel。需要的欄位：星期（週次）、節次、年級、班級、教師姓名、課程名稱。匯入會<strong>取代</strong>目前的課表，已經存下的巡堂紀錄不受影響。</p>
+            <input type="file" id="tFile" accept=".csv,.xlsx,.xls">
+            <div id="tPreview"></div>
+          </div>
+          <div class="card">
+            <h3>目前課表</h3>
+            <div id="tCurrent"></div>
+          </div>
+        </div>
+
+        <div class="sub" data-sub="settings" hidden>
+          <div class="card">
+            <h3>報表設定</h3>
+            <label>學校名稱<input id="sSchool"></label>
+            <label>學期<input id="sSemester" placeholder="115 學年度第 1 學期"></label>
+            <label>說明欄（每行一點，印在事實代碼說明之後）<textarea id="sNotes" rows="5"></textarea></label>
+            <label>核章欄職稱（用逗號分隔）<input id="sSign"></label>
+            <label>會辦單位選項（用逗號分隔）<input id="sLiaison"></label>
+            <button class="btn primary block" id="sSave">儲存設定</button>
+          </div>
+          <div class="card">
+            <h3>事實代碼</h3>
+            <p class="muted">代碼開頭的英文字母是類別：A 教學、B 學生，同類只能選一個；C 類可複選。「記錄文字」會自動帶入報表的「教學事實記錄」欄。</p>
+            <div id="cList"></div>
+            <div class="row">
+              <button class="btn sm" id="cAdd">＋ 新增代碼</button>
+              <button class="btn primary sm" id="cSave">儲存事實代碼</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 帳號 -->
+      <section id="tabMe" class="tab" hidden>
+        <div class="card">
+          <h3 id="meName"></h3>
+          <p class="muted" id="meInfo"></p>
+        </div>
+        <div class="card">
+          <h3>變更密碼</h3>
+          <form id="pwForm">
+            <label>目前密碼<input type="password" name="oldPassword" autocomplete="current-password" required></label>
+            <label>新密碼（至少 6 字元）<input type="password" name="newPassword" autocomplete="new-password" required></label>
+            <p class="form-error" data-error></p>
+            <button class="btn primary block" type="submit">變更密碼</button>
+          </form>
+        </div>
+        <button class="btn danger-outline block" id="logoutBtn">登出</button>
+      </section>
+    </main>
+
+    <nav class="tabbar" id="tabbar">
+      <button data-tab="Patrol" class="active"><span class="ico">✎</span>巡堂</button>
+      <button data-tab="Mine"><span class="ico">☰</span>我的紀錄</button>
+      <button data-tab="Admin" data-admin hidden><span class="ico">⚙</span>管理</button>
+      <button data-tab="Me"><span class="ico">☺</span>帳號</button>
+    </nav>
+  </div>
+
+  <!-- 紀錄表單 -->
+  <div class="sheet-backdrop" id="recSheet" hidden>
+    <div class="sheet" role="dialog" aria-modal="true">
+      <div class="sheet-head">
+        <div>
+          <div class="sheet-title" id="fTitle"></div>
+          <div class="sheet-sub" id="fSub"></div>
+        </div>
+        <button class="icon-btn" data-close aria-label="關閉">✕</button>
+      </div>
+      <div class="sheet-body">
+        <div class="row">
+          <label class="grow">上課科目<input id="fSubject"></label>
+          <label class="grow">任課教師<input id="fTeacher"></label>
+        </div>
+        <div id="fCodes"></div>
+        <label>教學事實記錄<textarea id="fFact" rows="2"></textarea></label>
+        <label>備註<textarea id="fNote" rows="2" placeholder="發現狀況時請記錄對象、時間、地點與處理情形"></textarea></label>
+        <div class="field-label">會辦單位</div>
+        <div class="chips" id="fLiaison"></div>
+        <p class="form-error" id="fError"></p>
+      </div>
+      <div class="sheet-foot">
+        <button class="btn danger-outline" id="fDelete" hidden>刪除</button>
+        <button class="btn primary grow" id="fSave">儲存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 帳號表單 -->
+  <div class="sheet-backdrop" id="userSheet" hidden>
+    <div class="sheet" role="dialog" aria-modal="true">
+      <div class="sheet-head">
+        <div class="sheet-title" id="uTitle">新增帳號</div>
+        <button class="icon-btn" data-close aria-label="關閉">✕</button>
+      </div>
+      <form class="sheet-body" id="userForm">
+        <label>帳號<input name="username" autocapitalize="off" required></label>
+        <label>姓名<input name="name" required></label>
+        <label>職稱<input name="title" placeholder="例如：教務主任" list="titleList"></label>
+        <datalist id="titleList">
+          <option value="教務主任"><option value="總務主任"><option value="輔導主任"><option value="學務主任"><option value="教學組長">
+        </datalist>
+        <label>權限
+          <select name="role">
+            <option value="patrol">巡堂人員</option>
+            <option value="admin">管理員（可管理帳號、課表、列印報表）</option>
+          </select>
+        </label>
+        <label><span id="uPwLabel">密碼（至少 6 字元）</span><input name="password" type="text" autocomplete="off"></label>
+        <label class="check" id="uActiveWrap"><input type="checkbox" name="active"> 啟用此帳號</label>
+        <p class="form-error" data-error></p>
+        <button class="btn primary block" type="submit">儲存</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- 列印報表 -->
+  <div id="printView" hidden>
+    <div class="print-toolbar no-print">
+      <button class="btn" id="printBack">← 返回</button>
+      <button class="btn primary" id="printGo">列印</button>
+    </div>
+    <div id="printPages"></div>
+  </div>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
