@@ -417,11 +417,21 @@ function authenticate(token) {
 
 function createSession(userId) {
   var token = newId().replace(/-/g, "") + newId().replace(/-/g, "");
-  var now = nowIso();
-  var keep = readAll("Sessions").filter(function (s) { return s.expiresAt > now; });
-  keep.push({ token: token, userId: userId, expiresAt: new Date(Date.now() + SESSION_DAYS * 86400000).toISOString() });
-  writeAll("Sessions", keep);
+  var cache = CacheService.getScriptCache();
+  // 過期的登入紀錄一天清一次就好，平常只加一列
+  if (!cache.get("sess-clean")) {
+    var now = nowIso();
+    writeAll("Sessions", readAll("Sessions").filter(function (s) { return s.expiresAt > now; }));
+    cache.put("sess-clean", "1", 86400);
+  }
+  appendRows("Sessions", [{ token: token, userId: userId, expiresAt: new Date(Date.now() + SESSION_DAYS * 86400000).toISOString() }]);
+  cache.put("s:" + token, userId, 600);
   return token;
+}
+
+/** 登入成功：連同基本資料一起回傳，前端不必再問一次。 */
+function authResult(user, p) {
+  return { token: createSession(user.id), user: publicUser(user), init: apiInit(p || {}, user) };
 }
 
 function apiBootstrap() {
@@ -453,7 +463,7 @@ function apiRegister(p) {
   };
   appendRows("Users", [user]);
   logChange(user, "自行註冊", username);
-  return { token: createSession(user.id), user: publicUser(user) };
+  return authResult(user, p);
 }
 
 function apiSetupAdmin(p) {
@@ -468,7 +478,7 @@ function apiSetupAdmin(p) {
   };
   appendRows("Users", [user]);
   logChange(user, "建立管理員", username);
-  return { token: createSession(user.id), user: publicUser(user) };
+  return authResult(user, p);
 }
 
 function apiLogin(p) {
@@ -485,7 +495,7 @@ function apiLogin(p) {
   }
   if (user.active !== "1") throw fail("此帳號已停用，請洽管理員");
   cache.remove(failKey);
-  return { token: createSession(user.id), user: publicUser(user) };
+  return authResult(user, p);
 }
 
 function apiLogout(p, user, token) {

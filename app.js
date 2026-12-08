@@ -149,7 +149,7 @@ function logoutLocal() {
 async function afterAuth(result) {
   state.token = result.token;
   localStorage.setItem(TOKEN_KEY, result.token);
-  await loadInit();
+  if (result.init) applyInit(result.init); else await loadInit();
   enterApp();
 }
 
@@ -158,7 +158,7 @@ $("#loginForm").addEventListener("submit", async (e) => {
   const form = e.target;
   showFormError(form, "");
   try {
-    await afterAuth(await api("login", formData(form)));
+    await afterAuth(await api("login", { ...formData(form), date: state.date || todayStr() }));
     form.reset();
   } catch (err) { showFormError(form, err.message); }
 });
@@ -173,7 +173,7 @@ $("#registerForm").addEventListener("submit", async (e) => {
   const { password2, ...d } = formData(form);
   if (d.password !== password2) { showFormError(form, "兩次輸入的密碼不一樣"); return; }
   try {
-    await afterAuth(await api("register", d));
+    await afterAuth(await api("register", { ...d, date: state.date || todayStr() }));
     form.reset();
     toast("註冊完成，歡迎加入巡堂！");
   } catch (err) { showFormError(form, err.message); }
@@ -184,13 +184,16 @@ $("#setupForm").addEventListener("submit", async (e) => {
   const form = e.target;
   showFormError(form, "");
   try {
-    await afterAuth(await api("setupAdmin", formData(form)));
+    await afterAuth(await api("setupAdmin", { ...formData(form), date: state.date || todayStr() }));
   } catch (err) { showFormError(form, err.message); }
 });
 
 async function loadInit() {
   // 一次取回基本資料與今天的巡堂紀錄，少一次連線
-  const d = await api("init", { date: state.date || todayStr() });
+  applyInit(await api("init", { date: state.date || todayStr() }));
+}
+
+function applyInit(d) {
   state.user = d.user;
   state.settings = d.settings;
   state.codes = d.codes;
