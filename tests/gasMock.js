@@ -85,7 +85,7 @@ function createGas() {
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "gas", "Code.gs"), "utf8"), ctx, { filename: "Code.gs" });
   return {
-    ctx, sheets,
+    ctx, sheets, cacheStore,
     call(action, payload, token) {
       const out = ctx.doPost({ postData: { contents: JSON.stringify({ action, payload, token }) } });
       return JSON.parse(out._text);

@@ -82,6 +82,7 @@ function respond(obj) {
 
 function handle(action, payload, token) {
   try {
+    _sheets = {};
     ensureSheets();
     var route = ROUTES[action];
     if (!route) throw new Error("未知的操作：" + action);
@@ -139,7 +140,17 @@ function ss() {
   return _ss;
 }
 
+var SCHEMA_VERSION = "3";
+
 function ensureSheets() {
+  var cache = CacheService.getScriptCache();
+  var flag = "schema-ok:" + SCHEMA_VERSION;
+  if (cache.get(flag)) return;
+  ensureSheetsNow();
+  cache.put(flag, "1", 600);
+}
+
+function ensureSheetsNow() {
   var existing = {};
   ss().getSheets().forEach(function (s) { existing[s.getName()] = s; });
   Object.keys(SCHEMAS).forEach(function (name) {
@@ -198,8 +209,22 @@ function semesterRange(label) {
   return first ? [year + "-08-01", (year + 1) + "-01-31"] : [(year + 1) + "-02-01", (year + 1) + "-07-31"];
 }
 
+var _sheets = {};
 function sheet(name) {
-  return ss().getSheetByName(name);
+  if (!_sheets[name]) _sheets[name] = ss().getSheetByName(name);
+  return _sheets[name];
+}
+
+// 小分頁（帳號、設定、代碼、學期）放快取：每次寫入就換版本號，不會讀到舊資料；
+// 直接在試算表手動修改時，最多 10 分鐘後生效。
+var CACHED_TABLES = { Users: true, Settings: true, Codes: true, Semesters: true };
+
+function tableVersion(name) {
+  return CacheService.getScriptCache().get("v:" + name) || "0";
+}
+
+function bumpTable(name) {
+  if (CACHED_TABLES[name]) CacheService.getScriptCache().put("v:" + name, newId(), 21600);
 }
 
 function cellStr(v) {
@@ -210,6 +235,17 @@ function cellStr(v) {
 
 /** 讀整個分頁為物件陣列；每列帶 _row（試算表列號，從 2 開始）。 */
 function readAll(name) {
+  if (!CACHED_TABLES[name]) return readSheet(name);
+  var cache = CacheService.getScriptCache();
+  var key = "t:" + name + ":" + tableVersion(name);
+  var hit = cache.get(key);
+  if (hit) return JSON.parse(hit);
+  var rows = readSheet(name);
+  try { cache.put(key, JSON.stringify(rows), 600); } catch (e) { /* 太大就不快取 */ }
+  return rows;
+}
+
+function readSheet(name) {
   var sh = sheet(name);
   var last = sh.getLastRow();
   if (last < 2) return [];
@@ -239,14 +275,17 @@ function appendRows(name, objs) {
   var range = sh.getRange(sh.getLastRow() + 1, 1, objs.length, SCHEMAS[name].length);
   range.setNumberFormat("@");
   range.setValues(objs.map(function (o) { return toRow(name, o); }));
+  bumpTable(name);
 }
 
 function updateRow(name, obj) {
   sheet(name).getRange(obj._row, 1, 1, SCHEMAS[name].length).setValues([toRow(name, obj)]);
+  bumpTable(name);
 }
 
 function deleteRowAt(name, rowNum) {
   sheet(name).deleteRow(rowNum);
+  bumpTable(name);
 }
 
 /** 以 objs 取代整個分頁內容（保留表頭）。 */
@@ -260,6 +299,34 @@ function writeAll(name, objs) {
     range.setNumberFormat("@");
     range.setValues(objs.map(function (o) { return toRow(name, o); }));
   }
+  bumpTable(name);
+}
+
+/**
+ * 只讀日期落在 from～to 之間的巡堂紀錄。
+ * 先只讀「日期」一欄，再讀符合的那一段列，不必每次讀完整個紀錄表。
+ */
+function readRecords(from, to) {
+  var sh = sheet("Records");
+  var last = sh.getLastRow();
+  if (last < 2) return [];
+  var cols = SCHEMAS.Records;
+  var dateCol = cols.indexOf("date");
+  var dates = sh.getRange(2, dateCol + 1, last - 1, 1).getValues();
+  var first = -1, end = -1;
+  for (var i = 0; i < dates.length; i++) {
+    var d = cellStr(dates[i][0]);
+    if (d >= from && d <= to) { if (first < 0) first = i; end = i; }
+  }
+  if (first < 0) return [];
+  var values = sh.getRange(first + 2, 1, end - first + 1, cols.length).getValues();
+  var out = [];
+  for (var r = 0; r < values.length; r++) {
+    var obj = { _row: first + r + 2 };
+    for (var j = 0; j < cols.length; j++) obj[cols[j]] = cellStr(values[r][j]);
+    if (obj.date >= from && obj.date <= to) out.push(obj);
+  }
+  return out;
 }
 
 function logChange(user, action, detail) {
@@ -444,10 +511,14 @@ function apiInit(p, user) {
   var users = readAll("Users").map(publicUser);
   var settings = getSettings();
   if (user.role !== "admin") delete settings.signupCode;
-  var semesters = getSemesters();
+  var tt = readAll("Timetable");
+  var semesters = getSemesters(tt);
   var today = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd");
   var current = semesterOf(semesters, today);
+  var day = isDateStr(p.date) ? p.date : "";
   return {
+    day: day,
+    dayRecords: day ? readRecords(day, day).map(publicRecord) : null,
     user: publicUser(user),
     settings: settings,
     codes: getCodes(),
@@ -455,13 +526,13 @@ function apiInit(p, user) {
     users: users.map(function (u) { return { id: u.id, name: u.name, title: u.title, active: u.active }; }),
     semesters: semesters,
     timetableSemesterId: current ? current.id : "",
-    timetable: current ? timetableOf(current.id) : [],
+    timetable: current ? timetableOf(current.id, tt) : [],
   };
 }
 
-function getSemesters() {
+function getSemesters(tt) {
   var counts = {};
-  readAll("Timetable").forEach(function (t) { counts[t.semesterId] = (counts[t.semesterId] || 0) + 1; });
+  (tt || readAll("Timetable")).forEach(function (t) { counts[t.semesterId] = (counts[t.semesterId] || 0) + 1; });
   return readAll("Semesters")
     .map(function (s) { return { id: s.id, label: s.label, startDate: s.startDate, endDate: s.endDate, lessons: counts[s.id] || 0 }; })
     .sort(function (a, b) { return a.startDate < b.startDate ? 1 : -1; });
@@ -476,8 +547,8 @@ function semesterOf(semesters, date) {
   return hit || semesters[semesters.length - 1] || null;
 }
 
-function timetableOf(semesterId) {
-  return readAll("Timetable")
+function timetableOf(semesterId, tt) {
+  return (tt || readAll("Timetable"))
     .filter(function (t) { return t.semesterId === semesterId; })
     .map(function (t) { return [Number(t.weekday), Number(t.period), Number(t.grade), Number(t.classNo), t.teacher, t.subject]; });
 }
@@ -498,15 +569,15 @@ function publicRecord(r) {
 
 function apiGetDay(p) {
   if (!isDateStr(p.date)) throw fail("日期格式錯誤");
-  return readAll("Records").filter(function (r) { return r.date === p.date; }).map(publicRecord);
+  return readRecords(p.date, p.date).map(publicRecord);
 }
 
 function apiListRecords(p, user) {
   var from = p.from, to = p.to;
   if (!isDateStr(from) || !isDateStr(to)) throw fail("日期格式錯誤");
   var userId = user.role === "admin" ? (p.userId || "") : user.id;
-  return readAll("Records")
-    .filter(function (r) { return r.date >= from && r.date <= to && (!userId || r.userId === userId); })
+  return readRecords(from, to)
+    .filter(function (r) { return !userId || r.userId === userId; })
     .map(publicRecord)
     .sort(function (a, b) {
       return a.date < b.date ? -1 : a.date > b.date ? 1 : a.period - b.period || a.grade - b.grade || a.classNo - b.classNo;
@@ -522,7 +593,17 @@ function apiSaveRecords(p, user) {
   if (!items.length) return [];
   var codes = {};
   getCodes().forEach(function (c) { codes[c.code] = true; });
-  var all = readAll("Records");
+  var from = "9999", to = "0000";
+  items.forEach(function (it) {
+    if (!isDateStr(it.date)) throw fail("日期格式錯誤");
+    if (it.date < from) from = it.date;
+    if (it.date > to) to = it.date;
+  });
+  var all = readRecords(from, to);
+  // 修改的紀錄若不在這段日期內（例如改了日期），才讀整個紀錄表
+  var ids = {};
+  all.forEach(function (r) { ids[r.id] = true; });
+  if (items.some(function (it) { return it.id && !ids[it.id]; })) all = readAll("Records");
   var byId = {}, byKey = {};
   all.forEach(function (r) {
     byId[r.id] = r;
@@ -566,7 +647,9 @@ function apiSaveRecords(p, user) {
 
 function apiDeleteRecord(p, user) {
   var target = null;
-  readAll("Records").forEach(function (r) { if (r.id === p.id) target = r; });
+  var find = function (list) { list.forEach(function (r) { if (r.id === p.id) target = r; }); };
+  if (isDateStr(p.date)) find(readRecords(p.date, p.date));
+  if (!target) find(readAll("Records"));
   if (!target) throw fail("找不到這筆紀錄，可能已被刪除");
   if (user.role !== "admin" && target.userId !== user.id) throw fail("只能刪除自己的紀錄");
   deleteRowAt("Records", target._row);

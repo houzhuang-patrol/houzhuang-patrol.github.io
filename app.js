@@ -189,11 +189,14 @@ $("#setupForm").addEventListener("submit", async (e) => {
 });
 
 async function loadInit() {
-  const d = await api("init");
+  // 一次取回基本資料與今天的巡堂紀錄，少一次連線
+  const d = await api("init", { date: state.date || todayStr() });
   state.user = d.user;
   state.settings = d.settings;
   state.codes = d.codes;
   state.users = d.users;
+  state.initDay = d.day || "";
+  state.initDayRecords = d.dayRecords || [];
   state.semesters = d.semesters || [];
   state.ttCache = new Map();
   if (d.timetableSemesterId) state.ttCache.set(d.timetableSemesterId, d.timetable);
@@ -247,9 +250,11 @@ function enterApp() {
   // 換人登入時清掉上一位使用者的畫面狀態
   $$("#adminNav button").forEach((b) => b.classList.toggle("active", b.dataset.sub === "report"));
   $("#qUser").innerHTML = "";
-  state.dayRecords = [];
-  state.dayRecordsDate = "";
   if (!state.date) state.date = todayStr();
+  state.dayRecords = state.initDay === state.date ? state.initDayRecords : [];
+  state.dayRecordsDate = state.initDay === state.date ? state.date : "";
+  state.freshDay = !!state.dayRecordsDate; // 剛登入時已帶回今天的紀錄，不必再問一次
+  state.initDay = "";
   $("#pDate").value = state.date;
   state.period = guessPeriod();
   switchTab("Patrol");
@@ -288,6 +293,7 @@ $("#pDate").addEventListener("change", (e) => {
 });
 
 async function loadDay(force) {
+  if (state.freshDay) { state.freshDay = false; force = false; }
   if (force || state.dayRecordsDate !== state.date) {
     try { await useSemesterFor(state.date); } catch (err) { toast(err.message, true); }
     renderPatrol();
@@ -554,7 +560,7 @@ $("#fDelete").addEventListener("click", async () => {
   const f = state.form;
   if (!confirm(`確定刪除 ${className(f.rec.grade, f.rec.classNo)} 第 ${f.rec.period} 節的紀錄？`)) return;
   try {
-    await api("deleteRecord", { id: f.rec.id });
+    await api("deleteRecord", { id: f.rec.id, date: f.rec.date });
     state.dayRecords = state.dayRecords.filter((r) => r.id !== f.rec.id);
     closeSheet("#recSheet");
     toast("已刪除");

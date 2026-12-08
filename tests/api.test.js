@@ -84,7 +84,7 @@ test("巡堂人員只看得到、改得到自己的紀錄；管理員可看全�
   assert.strictEqual(gas.call("saveRecords", { records: [{ ...adminRec, codes: ["A-3"] }] }, patrolToken).ok, false);
   // 管理員修改別人的紀錄，紀錄仍屬於原巡堂人員
   const pRec = all.find((r) => r.userId === patrolId && r.classNo === 1);
-  const [edited] = ok(gas.call("saveRecords", { records: [{ ...pRec, codes: ["A-2", "B-1"] }] }, adminToken));
+  const [edited] = ok(gas.call("saveRecords", { records: [{ ...pRec, codes: ["A-1", "B-2"] }] }, adminToken));
   assert.strictEqual(edited.userId, patrolId);
   const filtered = ok(gas.call("listRecords", { from: "2026-11-01", to: "2026-11-31", userId: patrolId }, adminToken));
   assert.strictEqual(filtered.length, 2);
@@ -152,6 +152,7 @@ test("舊版資料升級：沒有學期欄位的課表自動歸到第一個學�
   const tt = old.sheets.get("Timetable");
   tt._data.length = 0;
   tt._data.push(["weekday", "period", "grade", "classNo", "teacher", "subject"], ["2", "1", "3", "4", "舊老師", "數學"]);
+  old.cacheStore.clear(); // 模擬貼上新版程式：快取是全新的
   const t = ok(old.call("setupAdmin", { username: "a", name: "a", password: "secret1" })).token;
   const d = ok(old.call("init", {}, t));
   assert.strictEqual(d.semesters.length, 1);
@@ -194,6 +195,23 @@ test("連續輸錯 5 次密碼會暫時鎖定", () => {
   const r = gas.call("login", { username: "admin", password: "secret1" });
   assert.strictEqual(r.ok, false);
   assert.match(r.error, /過多/);
+});
+
+test("紀錄日期不照順序（補登舊日期）也能正確讀取", () => {
+  const mk = (date, g) => ({ date, period: 5, grade: g, classNo: 9, codes: ["A-1", "B-1"] });
+  ok(gas.call("saveRecords", { records: [mk("2026-03-10", 1), mk("2026-03-02", 2), mk("2026-03-20", 3), mk("2026-03-02", 4)] }, adminToken));
+  assert.deepStrictEqual(ok(gas.call("getDay", { date: "2026-03-02" }, adminToken)).map((r) => r.grade).sort(), [2, 4]);
+  assert.deepStrictEqual(ok(gas.call("listRecords", { from: "2026-03-01", to: "2026-03-15" }, adminToken)).map((r) => r.grade), [2, 4, 1]);
+  // 同一天同班再存一次是更新，不會多一筆
+  ok(gas.call("saveRecords", { records: [{ ...mk("2026-03-02", 2), fact: "已更新" }] }, adminToken));
+  const day = ok(gas.call("getDay", { date: "2026-03-02" }, adminToken));
+  assert.strictEqual(day.length, 2);
+  const rec = day.find((r) => r.grade === 2);
+  assert.strictEqual(rec.fact, "已更新");
+  ok(gas.call("deleteRecord", { id: rec.id, date: rec.date }, adminToken));
+  assert.strictEqual(ok(gas.call("getDay", { date: "2026-03-02" }, adminToken)).length, 1);
+  const init = ok(gas.call("init", { date: "2026-03-20" }, adminToken));
+  assert.deepStrictEqual(init.dayRecords.map((r) => r.grade), [3]);
 });
 
 test("不合法的請求內容", () => {
