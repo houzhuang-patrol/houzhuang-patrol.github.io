@@ -174,6 +174,13 @@ test("停用帳號後無法使用；重設密碼生效；變更密碼", () => {
 test("管理員不能停用自己", () => {
   const me = ok(gas.call("init", {}, adminToken)).user;
   assert.strictEqual(gas.call("saveUser", { id: me.id, username: "admin", name: "王組長", role: "admin", active: false }, adminToken).ok, false);
+  // 不能把別人設成管理員（管理權限只有管理員本人）
+  const boss = ok(gas.call("saveUser", { username: "boss", name: "校長", title: "校長", role: "admin", password: "pass123" }, adminToken));
+  assert.strictEqual(boss.role, "patrol");
+  const bossToken = ok(gas.call("login", { username: "boss", password: "pass123" })).token;
+  assert.strictEqual(gas.call("listUsers", {}, bossToken).ok, false);
+  assert.strictEqual(gas.call("saveSettings", { schoolName: "x" }, bossToken).ok, false);
+  assert.strictEqual(ok(gas.call("saveUser", { id: me.id, username: "admin", name: "王組長", role: "patrol", active: true }, adminToken)).role, "admin");
 });
 
 test("登出後 token 失效", () => {

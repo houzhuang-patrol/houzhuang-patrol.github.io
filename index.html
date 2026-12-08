@@ -78,6 +78,7 @@
         <div class="topbar-title">巡堂紀錄</div>
         <div class="topbar-sub" id="topUser"></div>
       </div>
+      <button class="topbar-btn" id="topLogout">登出</button>
     </header>
 
     <main>
@@ -304,14 +305,9 @@
         <label>姓名<input name="name" required></label>
         <label>職稱<input name="title" placeholder="例如：教務主任" list="titleList"></label>
         <datalist id="titleList">
-          <option value="教務主任"><option value="總務主任"><option value="輔導主任"><option value="學務主任"><option value="教學組長">
+          <option value="教務主任"><option value="總務主任"><option value="輔導主任"><option value="學務主任"><option value="教學組長"><option value="校長">
         </datalist>
-        <label>權限
-          <select name="role">
-            <option value="patrol">巡堂人員</option>
-            <option value="admin">管理員（可管理帳號、課表、列印報表）</option>
-          </select>
-        </label>
+        <p class="muted" id="uRoleNote">權限：巡堂人員（可巡堂、查看自己的紀錄；列印總表與管理功能只有管理員可以使用）</p>
         <label><span id="uPwLabel">密碼（至少 6 字元）</span><input name="password" type="text" autocomplete="off"></label>
         <label class="check" id="uActiveWrap"><input type="checkbox" name="active"> 啟用此帳號</label>
         <p class="form-error" data-error></p>

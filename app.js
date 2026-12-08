@@ -698,12 +698,13 @@ function openUserForm(u) {
   showFormError(form, "");
   $("#uTitle").textContent = u ? "編輯帳號" : "新增帳號";
   $("#uPwLabel").textContent = u ? "重設密碼（不改請留空）" : "密碼（至少 6 字元）";
-  $("#uActiveWrap").hidden = !u;
+  const self = u && u.id === state.user.id;
+  $("#uActiveWrap").hidden = !u || self;
+  $("#uRoleNote").hidden = self;
   if (u) {
     form.username.value = u.username;
     form.name.value = u.name;
     form.title.value = u.title;
-    form.role.value = u.role;
     form.active.checked = u.active;
   }
   $("#userSheet").hidden = false;
@@ -1408,6 +1409,7 @@ $("#pwForm").addEventListener("submit", async (e) => {
   } catch (err) { showFormError(form, err.message); }
 });
 
+$("#topLogout").addEventListener("click", () => $("#logoutBtn").click());
 $("#logoutBtn").addEventListener("click", async () => {
   if (!confirm("確定要登出嗎？")) return;
   try { await api("logout"); } catch (e) { /* 即使失敗也清除本機登入 */ }

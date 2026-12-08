@@ -96,6 +96,12 @@ label.check input { width: auto; margin: 0; }
   background-size: 120px 10px;
 }
 .topbar-title::before { content: "🌊 "; }
+.topbar { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.topbar-btn {
+  font: inherit; font-size: 14px; color: #fff; background: rgba(255,255,255,0.18); border: 1px solid rgba(255,255,255,0.55);
+  border-radius: 16px; padding: 5px 14px; cursor: pointer; white-space: nowrap;
+}
+.topbar-btn:active { background: rgba(255,255,255,0.3); }
 .topbar-title { font-size: 18px; font-weight: 600; }
 .topbar-sub { font-size: 13px; opacity: 0.85; }
 main { padding: 12px 12px calc(84px + var(--safe-bottom)); max-width: 900px; margin: 0 auto; }

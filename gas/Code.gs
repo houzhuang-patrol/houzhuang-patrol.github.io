@@ -584,7 +584,8 @@ function apiSaveUser(p, admin) {
   var users = readAll("Users");
   var username = requireStr(p.username, "帳號");
   var name = requireStr(p.name, "姓名");
-  var role = p.role === "admin" ? "admin" : "patrol";
+  // 管理權限只屬於管理員本人，其他帳號（含校長）一律為巡堂人員
+  var role = p.id === admin.id ? "admin" : "patrol";
   users.forEach(function (u) {
     if (u.id !== p.id && u.username.toLowerCase() === username.toLowerCase()) throw fail("帳號「" + username + "」已經有人使用");
   });
@@ -594,7 +595,7 @@ function apiSaveUser(p, admin) {
     users.forEach(function (x) { if (x.id === p.id) u = x; });
     if (!u) throw fail("找不到此帳號");
     var active = p.active === false ? "0" : "1";
-    if (u.id === admin.id && (role !== "admin" || active !== "1")) throw fail("不能停用自己或取消自己的管理員權限");
+    if (u.id === admin.id && active !== "1") throw fail("不能停用自己的帳號");
     u.username = username; u.name = name; u.title = String(p.title || "").trim(); u.role = role; u.active = active;
     if (p.password) {
       checkPassword(p.password);
