@@ -2,7 +2,7 @@
 
 巡堂人員用手機或平板記錄巡堂，管理員每月列印巡堂記錄表核章。
 
-- 網站：https://chunyulai0225-lai.github.io/houzhuang-patrol/
+- 網站：https://houzhuang-patrol.github.io/
 - 前端：儲存庫根目錄的 `index.html`、`app.js`、`style.css`、`config.js`（GitHub Pages）
 - 後端：`gas/Code.gs`（Google Apps Script，資料存在 Google 試算表）
 
