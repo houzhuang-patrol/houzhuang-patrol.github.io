@@ -58,7 +58,20 @@ function todayStr() {
 function thisMonth() { return todayStr().slice(0, 7); }
 function weekdayOf(dateStr) { return new Date(dateStr + "T00:00:00").getDay(); }
 function monthRange(month) { return { from: `${month}-01`, to: `${month}-31` }; }
-function className(grade, classNo) { return `${grade}-${classNo}`; }
+const SPECIAL_GRADE = 20; // 培力班
+function specialNames() { return splitList(state.settings.specialClasses || ""); }
+function className(grade, classNo) {
+  if (Number(grade) === SPECIAL_GRADE) return specialNames()[classNo - 1] || `培力${classNo}`;
+  return `${grade}-${classNo}`;
+}
+function gradeTitle(g) { return Number(g) === SPECIAL_GRADE ? "培力班" : `${GRADE_NAMES[g] || g} 年級`; }
+/** 課表裡的班級，加上設定中的培力班（排在最後）。 */
+function classesOf(rows) {
+  const cls = new Map();
+  rows.forEach(([, , g, c]) => cls.set(`${g}|${c}`, { grade: g, classNo: c }));
+  specialNames().forEach((_, i) => { const k = `${SPECIAL_GRADE}|${i + 1}`; if (!cls.has(k)) cls.set(k, { grade: SPECIAL_GRADE, classNo: i + 1 }); });
+  return [...cls.values()].sort((a, b) => a.grade - b.grade || a.classNo - b.classNo);
+}
 function codesOf(rec) { return rec.codes ? rec.codes.split(",").filter(Boolean) : []; }
 function splitList(s) { return String(s || "").split(/[,，]/).map((x) => x.trim()).filter(Boolean); }
 function isFlagged(rec) { return codesOf(rec).some((c) => !NORMAL_CODES.has(c)); }
@@ -230,14 +243,12 @@ async function useSemesterFor(date) {
 
 function setTimetable(rows) {
   state.tt = new Map();
-  const cls = new Map();
   let maxP = 0;
   rows.forEach(([wd, p, g, c, teacher, subject]) => {
     state.tt.set(`${wd}|${p}|${g}|${c}`, { teacher, subject });
-    cls.set(`${g}|${c}`, { grade: g, classNo: c });
     if (p > maxP) maxP = p;
   });
-  state.classes = Array.from(cls.values()).sort((a, b) => a.grade - b.grade || a.classNo - b.classNo);
+  state.classes = rows.length ? classesOf(rows) : [];
   state.maxPeriod = maxP || 7;
   state.ttRows = rows;
 }
@@ -409,7 +420,7 @@ function renderPatrol() {
   });
   let html = "";
   grades.forEach((list, g) => {
-    html += `<div class="grade"><div class="grade-title">${GRADE_NAMES[g] || g} 年級</div><div class="classes">`;
+    html += `<div class="grade${g === SPECIAL_GRADE ? " special" : ""}"><div class="grade-title">${gradeTitle(g)}</div><div class="classes">`;
     list.forEach((c) => {
       const tt = lookupTT(state.date, state.period, c.grade, c.classNo);
       const rec = recordForClass(state.period, c.grade, c.classNo);
@@ -793,6 +804,7 @@ function renderSettings() {
   $("#sNotes").value = s.reportNotes || "";
   $("#sSign").value = s.signTitles || "";
   $("#sLiaison").value = s.liaisonOptions || "";
+  $("#sSpecial").value = s.specialClasses || "";
   renderCodeEditor(state.codes);
 }
 
@@ -801,6 +813,7 @@ $("#sSave").addEventListener("click", async () => {
     state.settings = await api("saveSettings", {
       schoolName: $("#sSchool").value.trim(),
       reportNotes: $("#sNotes").value.trim(), signTitles: $("#sSign").value.trim(), liaisonOptions: $("#sLiaison").value.trim(),
+      specialClasses: $("#sSpecial").value.trim(),
     });
     $("#topUser").textContent = `${state.settings.schoolName}・${userLabel(state.user)}`;
     toast("已儲存設定");
@@ -1081,38 +1094,112 @@ $("#tViewSem").addEventListener("change", renderTimetableInfo);
 async function renderTimetableInfo() {
   const el = $("#tCurrent");
   const id = $("#tViewSem").value;
+  $("#tFixCard").hidden = !id;
   if (!id) { el.innerHTML = `<p class="muted">請先新增學期。</p>`; return; }
   let rows = state.ttCache.get(id);
   if (!rows) {
     try { rows = await api("getTimetable", { semesterId: id }); state.ttCache.set(id, rows); }
     catch (err) { el.innerHTML = `<p class="form-error">${esc(err.message)}</p>`; return; }
   }
-  if (!rows.length) { el.innerHTML = `<p class="muted">這個學期尚未匯入課表。</p>`; return; }
-  const tt = new Map(), cls = new Map();
-  let maxP = 0;
-  rows.forEach(([wd, p, g, c, teacher, subject]) => {
-    tt.set(`${wd}|${p}|${g}|${c}`, { teacher, subject });
-    cls.set(`${g}|${c}`, [g, c]);
-    maxP = Math.max(maxP, p);
-  });
-  const classes = [...cls.values()].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  el.innerHTML = `<p class="muted">共 ${rows.length} 筆課程、${classes.length} 個班級。選擇班級查看週課表：</p>
-    <select id="tClass">${classes.map(([g, c]) => `<option value="${g}|${c}">${className(g, c)}</option>`).join("")}</select>
+  const classes = classesOf(rows);
+  const keep = $("#tClass")?.value;
+  el.innerHTML = `<p class="muted">${rows.length ? `共 ${rows.length} 筆課程。` : "這個學期尚未匯入課表，可以先手動新增培力班。"}
+      選擇班級查看週課表，<strong>點格子可以新增或修改</strong>該節的科目與教師（培力班在選單最下面）。</p>
+    <label>班級<select id="tClass">${classes.map(({ grade: g, classNo: c }) => `<option value="${g}|${c}">${className(g, c)}</option>`).join("")}</select></label>
     <div id="tGrid" style="overflow-x:auto;margin-top:8px"></div>`;
-  const draw = () => {
-    const [g, c] = $("#tClass").value.split("|").map(Number);
-    let html = `<table class="simple"><tr><th>節</th>${[1, 2, 3, 4, 5].map((d) => `<th>${WEEKDAY_NAMES[d]}</th>`).join("")}</tr>`;
-    for (let p = 1; p <= maxP; p++) {
-      html += `<tr><td>${p}</td>${[1, 2, 3, 4, 5].map((d) => {
-        const t = tt.get(`${d}|${p}|${g}|${c}`);
-        return `<td>${t ? `${esc(t.subject)}<div class="muted">${esc(t.teacher)}</div>` : ""}</td>`;
-      }).join("")}</tr>`;
-    }
-    $("#tGrid").innerHTML = html + "</table>";
-  };
-  $("#tClass").addEventListener("change", draw);
-  draw();
+  if (keep && classes.some((c) => `${c.grade}|${c.classNo}` === keep)) $("#tClass").value = keep;
+  $("#tClass").addEventListener("change", () => drawTimetableGrid(id));
+  drawTimetableGrid(id);
+  fillTeacherFix(rows);
 }
+
+function drawTimetableGrid(semId) {
+  const rows = state.ttCache.get(semId) || [];
+  const [g, c] = $("#tClass").value.split("|").map(Number);
+  const tt = new Map();
+  let maxP = 7;
+  rows.forEach(([wd, p, rg, rc, teacher, subject]) => {
+    maxP = Math.max(maxP, p);
+    if (rg === g && rc === c) tt.set(`${wd}|${p}`, { teacher, subject });
+  });
+  let html = `<table class="simple tt-edit"><tr><th>節</th>${[1, 2, 3, 4, 5].map((d) => `<th>${WEEKDAY_NAMES[d]}</th>`).join("")}</tr>`;
+  for (let p = 1; p <= maxP; p++) {
+    html += `<tr><td>${p}</td>${[1, 2, 3, 4, 5].map((d) => {
+      const t = tt.get(`${d}|${p}`);
+      return `<td class="tt-cell" data-d="${d}" data-p="${p}">${t ? `${esc(t.subject)}<div class="muted">${esc(t.teacher)}</div>` : '<span class="tt-add">＋</span>'}</td>`;
+    }).join("")}</tr>`;
+  }
+  $("#tGrid").innerHTML = html + "</table>";
+  $("#tGrid").onclick = (e) => {
+    const cell = e.target.closest(".tt-cell");
+    if (!cell) return;
+    const d = Number(cell.dataset.d), p = Number(cell.dataset.p);
+    openLessonForm({ semesterId: semId, weekday: d, period: p, grade: g, classNo: c, ...(tt.get(`${d}|${p}`) || { subject: "", teacher: "" }) });
+  };
+}
+
+let editingLesson = null;
+function openLessonForm(l) {
+  editingLesson = l;
+  const f = $("#lessonForm");
+  showFormError(f, "");
+  $("#lessonTitle").textContent = `${className(l.grade, l.classNo)}　星期${WEEKDAY_NAMES[l.weekday]} 第 ${l.period} 節`;
+  f.subject.value = l.subject;
+  f.teacher.value = l.teacher;
+  $("#lessonClear").hidden = !(l.subject || l.teacher);
+  $("#lessonSheet").hidden = false;
+  f.subject.focus();
+}
+
+async function saveLesson(subject, teacher) {
+  const l = editingLesson;
+  try {
+    const r = await api("saveLesson", { ...l, subject, teacher });
+    applyTimetable(l.semesterId, r.timetable);
+    state.semesters = r.semesters;
+    closeSheet("#lessonSheet");
+    toast(subject || teacher ? "已儲存" : "已清除這一節");
+    renderSemesters();
+  } catch (err) { showFormError($("#lessonForm"), err.message); }
+}
+$("#lessonForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const f = e.target;
+  saveLesson(f.subject.value.trim(), f.teacher.value.trim());
+});
+$("#lessonClear").addEventListener("click", () => saveLesson("", ""));
+
+/** 更新快取中的課表；若是巡堂畫面正在用的學期，也一併更新。 */
+function applyTimetable(semId, rows) {
+  state.ttCache.set(semId, rows);
+  if (semId === state.ttSemId) { setTimetable(rows); state.dayRecordsDate = ""; }
+}
+
+/* 更正教師姓名 */
+function teacherNames(rows) {
+  const set = new Set();
+  rows.forEach((r) => String(r[4] || "").split(/[、,，/\s]+/).forEach((n) => { if (n) set.add(n); }));
+  return [...set].sort((a, b) => a.localeCompare(b, "zh-Hant"));
+}
+function fillTeacherFix(rows) {
+  const names = teacherNames(rows);
+  $("#fixFrom").innerHTML = `<option value="">請選擇要更正的老師</option>` + names.map((n) => `<option>${esc(n)}</option>`).join("");
+  $("#fixTo").value = "";
+}
+$("#fixFrom").addEventListener("change", () => { $("#fixTo").value = $("#fixFrom").value; $("#fixTo").focus(); });
+$("#fixSave").addEventListener("click", async () => {
+  const semesterId = $("#tViewSem").value;
+  const from = $("#fixFrom").value, to = $("#fixTo").value.trim();
+  if (!from) { toast("請先選擇要更正的老師", true); return; }
+  if (!to || to === from) { toast("請輸入正確的姓名", true); return; }
+  try {
+    const r = await api("renameTeacher", { semesterId, from, to, records: $("#fixRecords").checked });
+    applyTimetable(semesterId, r.timetable);
+    state.settings = (await api("init", { date: state.date }, { quiet: true })).settings;
+    toast(`已更正：課表 ${r.lessons} 節${$("#fixRecords").checked ? `、巡堂紀錄 ${r.records} 筆` : ""}`);
+    renderTimetableInfo();
+  } catch (err) { toast(err.message, true); }
+});
 
 /* ---------------- 月報表 ---------------- */
 

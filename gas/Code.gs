@@ -47,6 +47,9 @@ var DEFAULT_CODES = [
   ["C-2", "C", "環境衛生待清理", "環境衛生待清理", 8],
 ];
 
+// 培力班等不在全校課表裡的班級，以「年級 20」存放，班號 1、2、3… 對應設定中的名稱。
+var SPECIAL_GRADE = 20;
+
 var DEFAULT_SETTINGS = {
   schoolName: "苗栗縣頭份市后庄國小",
   semesterLabel: "115 學年度第 1 學期",
@@ -58,6 +61,8 @@ var DEFAULT_SETTINGS = {
   duty: "{}",
   // 自行註冊用的註冊碼；留空表示不開放自行註冊。
   signupCode: "",
+  specialClasses: "培力A班,培力B班,培力C班",
+  teacherFix: "{}", // 教師姓名更正對照（錯字 → 正確），匯入新課表時自動套用
 };
 
 // ---------------------------------------------------------------- 進入點
@@ -120,6 +125,8 @@ var ROUTES = {
   importTimetable: { auth: "admin", write: true, fn: apiImportTimetable },
   saveSemester: { auth: "admin", write: true, fn: apiSaveSemester },
   deleteSemester: { auth: "admin", write: true, fn: apiDeleteSemester },
+  saveLesson: { auth: "admin", write: true, fn: apiSaveLesson },
+  renameTeacher: { auth: "admin", write: true, fn: apiRenameTeacher },
 };
 
 function withLock(fn) {
@@ -624,7 +631,7 @@ function apiSaveRecords(p, user) {
   items.forEach(function (it) {
     if (!isDateStr(it.date)) throw fail("日期格式錯誤");
     var period = Number(it.period), grade = Number(it.grade), classNo = Number(it.classNo);
-    if (!(period >= 1 && period <= 10) || !(grade >= 1 && grade <= 12) || !(classNo >= 1 && classNo <= 99)) throw fail("節次或班級資料錯誤");
+    if (!(period >= 1 && period <= 10) || !validGrade(grade) || !(classNo >= 1 && classNo <= 99)) throw fail("節次或班級資料錯誤");
     var codeList = (it.codes || []).filter(function (c) { return codes[c]; });
     var weekday = new Date(it.date + "T00:00:00Z").getUTCDay();
     var existing = it.id ? byId[it.id] : null;
@@ -737,9 +744,25 @@ function apiSaveCodes(p, admin) {
   return getCodes();
 }
 
+function validGrade(g) {
+  return (g >= 1 && g <= 12) || g === SPECIAL_GRADE;
+}
+
+function teacherFixMap() {
+  try { return JSON.parse(getSettings().teacherFix || "{}") || {}; } catch (e) { return {}; }
+}
+
+/** 把教師欄（可能有多位老師，用頓號、逗號、斜線分隔）中的某個姓名換掉。 */
+function replaceTeacher(text, map) {
+  return String(text || "").split(/([、,，\/\s]+)/).map(function (t) {
+    return Object.prototype.hasOwnProperty.call(map, t) ? map[t] : t;
+  }).join("");
+}
+
 function apiImportTimetable(p, admin) {
+  var fix = teacherFixMap();
   var rows = (p.rows || []).map(function (r) {
-    var o = { weekday: Number(r[0]), period: Number(r[1]), grade: Number(r[2]), classNo: Number(r[3]), teacher: String(r[4] || ""), subject: String(r[5] || "") };
+    var o = { weekday: Number(r[0]), period: Number(r[1]), grade: Number(r[2]), classNo: Number(r[3]), teacher: replaceTeacher(r[4], fix), subject: String(r[5] || "") };
     if (!(o.weekday >= 1 && o.weekday <= 5) || !(o.period >= 1 && o.period <= 10) || !(o.grade >= 1) || !(o.classNo >= 1)) {
       throw fail("課表資料有誤：" + JSON.stringify(r));
     }
@@ -750,10 +773,80 @@ function apiImportTimetable(p, admin) {
   readAll("Semesters").forEach(function (s) { if (s.id === p.semesterId) sem = s; });
   if (!sem) throw fail("請先選擇要匯入的學期");
   rows.forEach(function (r) { r.semesterId = sem.id; });
-  var others = readAll("Timetable").filter(function (t) { return t.semesterId !== sem.id; });
+  // 培力班是手動新增的，重新匯入全校課表時保留
+  var others = readAll("Timetable").filter(function (t) { return t.semesterId !== sem.id || Number(t.grade) === SPECIAL_GRADE; });
   writeAll("Timetable", others.concat(rows));
   logChange(admin, "匯入課表", sem.label + " " + rows.length + " 筆");
   return { lessons: rows.length, semesters: getSemesters() };
+}
+
+function findSemester(id) {
+  var sem = null;
+  readAll("Semesters").forEach(function (s) { if (s.id === id) sem = s; });
+  if (!sem) throw fail("找不到這個學期");
+  return sem;
+}
+
+/** 新增、修改或清除課表中的一節（科目與教師都空白就是清除）。 */
+function apiSaveLesson(p, admin) {
+  var sem = findSemester(p.semesterId);
+  var wd = Number(p.weekday), period = Number(p.period), grade = Number(p.grade), classNo = Number(p.classNo);
+  if (!(wd >= 1 && wd <= 5) || !(period >= 1 && period <= 10) || !validGrade(grade) || !(classNo >= 1 && classNo <= 99)) throw fail("節次或班級資料錯誤");
+  var subject = String(p.subject || "").trim(), teacher = String(p.teacher || "").trim();
+  var hit = null;
+  readAll("Timetable").forEach(function (t) {
+    if (t.semesterId === sem.id && Number(t.weekday) === wd && Number(t.period) === period && Number(t.grade) === grade && Number(t.classNo) === classNo) hit = t;
+  });
+  if (hit && (subject || teacher)) {
+    hit.subject = subject; hit.teacher = teacher;
+    updateRow("Timetable", hit);
+  } else if (hit) {
+    deleteRowAt("Timetable", hit._row);
+  } else if (subject || teacher) {
+    appendRows("Timetable", [{ weekday: wd, period: period, grade: grade, classNo: classNo, teacher: teacher, subject: subject, semesterId: sem.id }]);
+  }
+  return { timetable: timetableOf(sem.id), semesters: getSemesters() };
+}
+
+/**
+ * 更正教師姓名：整個學期課表一起改，可選擇同時更正這學期已存的巡堂紀錄。
+ * 並記住這個更正，之後匯入新課表時自動套用。
+ */
+function apiRenameTeacher(p, admin) {
+  var sem = findSemester(p.semesterId);
+  var from = requireStr(p.from, "原本的姓名");
+  var to = requireStr(p.to, "正確的姓名");
+  if (from === to) throw fail("姓名沒有改變");
+  var map = {};
+  map[from] = to;
+  var lessons = 0;
+  var tt = readAll("Timetable").map(function (t) {
+    if (t.semesterId !== sem.id) return t;
+    var n = replaceTeacher(t.teacher, map);
+    if (n !== t.teacher) { t.teacher = n; lessons++; }
+    return t;
+  });
+  if (lessons) writeAll("Timetable", tt);
+  var records = 0;
+  if (p.records) {
+    var list = readRecords(sem.startDate, sem.endDate).filter(function (r) { return replaceTeacher(r.teacher, map) !== r.teacher; });
+    if (list.length) {
+      var first = list[0]._row, last = list[list.length - 1]._row;
+      var col = SCHEMAS.Records.indexOf("teacher");
+      var range = sheet("Records").getRange(first, 1, last - first + 1, SCHEMAS.Records.length);
+      var values = range.getValues();
+      list.forEach(function (r) { values[r._row - first][col] = replaceTeacher(r.teacher, map); });
+      range.setValues(values);
+      records = list.length;
+    }
+  }
+  if (!lessons && !records) throw fail("找不到「" + from + "」");
+  var fix = teacherFixMap();
+  Object.keys(fix).forEach(function (k) { if (fix[k] === from) fix[k] = to; });
+  fix[from] = to;
+  apiSaveSettings({ teacherFix: JSON.stringify(fix) }, admin);
+  logChange(admin, "更正教師姓名", sem.label + " " + from + " → " + to + "（課表 " + lessons + " 節、紀錄 " + records + " 筆）");
+  return { lessons: lessons, records: records, timetable: timetableOf(sem.id) };
 }
 
 /** 新增或修改學期。起訖日不可與其他學期重疊。 */

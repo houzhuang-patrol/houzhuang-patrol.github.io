@@ -214,6 +214,40 @@ test("紀錄日期不照順序（補登舊日期）也能正確讀取", () => {
   assert.deepStrictEqual(init.dayRecords.map((r) => r.grade), [3]);
 });
 
+test("培力班：手動新增課表、可記錄、重新匯入全校課表時保留", () => {
+  const init = ok(gas.call("init", {}, adminToken));
+  const semesterId = init.timetableSemesterId;
+  let r = ok(gas.call("saveLesson", { semesterId, weekday: 2, period: 3, grade: 20, classNo: 1, subject: "數學培力", teacher: "張老師" }, adminToken));
+  assert.ok(r.timetable.some((t) => t[2] === 20 && t[3] === 1 && t[5] === "數學培力"));
+  // 再存一次是修改，不會多一筆
+  r = ok(gas.call("saveLesson", { semesterId, weekday: 2, period: 3, grade: 20, classNo: 1, subject: "國語培力", teacher: "張老師" }, adminToken));
+  assert.strictEqual(r.timetable.filter((t) => t[2] === 20).length, 1);
+  ok(gas.call("saveRecords", { records: [{ date: "2026-12-08", period: 3, grade: 20, classNo: 1, codes: ["A-1", "B-1"] }] }, adminToken));
+  assert.strictEqual(gas.call("saveRecords", { records: [{ date: "2026-12-08", period: 3, grade: 15, classNo: 1 }] }, adminToken).ok, false);
+  ok(gas.call("importTimetable", { semesterId, rows: [[1, 1, 1, 1, "林老師", "國語"]] }, adminToken));
+  const tt = ok(gas.call("getTimetable", { semesterId }, adminToken));
+  assert.deepStrictEqual(tt.filter((t) => t[2] === 20), [[2, 3, 20, 1, "張老師", "國語培力"]]);
+  // 清除這一節
+  r = ok(gas.call("saveLesson", { semesterId, weekday: 2, period: 3, grade: 20, classNo: 1, subject: "", teacher: "" }, adminToken));
+  assert.strictEqual(r.timetable.filter((t) => t[2] === 20).length, 0);
+  assert.strictEqual(gas.call("saveLesson", { semesterId, weekday: 2, period: 3, grade: 20, classNo: 1, subject: "x" }, patrolToken).ok, false);
+});
+
+test("更正教師姓名：課表、巡堂紀錄一起改，之後匯入自動套用", () => {
+  const init = ok(gas.call("init", {}, adminToken));
+  const semesterId = init.timetableSemesterId;
+  ok(gas.call("importTimetable", { semesterId, rows: [[1, 1, 1, 1, "林?芳", "國語"], [1, 2, 1, 1, "王大明、林?芳", "協同"], [1, 3, 1, 1, "林?芳華", "數學"]] }, adminToken));
+  ok(gas.call("saveRecords", { records: [{ date: "2026-12-07", period: 1, grade: 1, classNo: 1, teacher: "林?芳", subject: "國語", codes: ["A-1", "B-1"] }] }, adminToken));
+  const r = ok(gas.call("renameTeacher", { semesterId, from: "林?芳", to: "林𣿬芳", records: true }, adminToken));
+  assert.strictEqual(r.lessons, 2);
+  assert.strictEqual(r.records, 1);
+  assert.deepStrictEqual(r.timetable.map((t) => t[4]), ["林𣿬芳", "王大明、林𣿬芳", "林?芳華"]);
+  assert.strictEqual(ok(gas.call("getDay", { date: "2026-12-07" }, adminToken)).find((x) => x.period === 1 && x.grade === 1).teacher, "林𣿬芳");
+  ok(gas.call("importTimetable", { semesterId, rows: [[3, 1, 2, 1, "林?芳", "國語"]] }, adminToken));
+  assert.strictEqual(ok(gas.call("getTimetable", { semesterId }, adminToken))[0][4], "林𣿬芳");
+  assert.strictEqual(gas.call("renameTeacher", { semesterId, from: "沒有這人", to: "x" }, adminToken).ok, false);
+});
+
 test("不合法的請求內容", () => {
   assert.strictEqual(JSON.parse(gas.raw("not json")).ok, false);
   assert.strictEqual(gas.call("nope", {}).ok, false);

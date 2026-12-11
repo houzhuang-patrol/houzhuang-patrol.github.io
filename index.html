@@ -210,9 +210,17 @@
             <div id="tPreview"></div>
           </div>
           <div class="card">
-            <h3>查看課表</h3>
+            <h3>查看與修改課表</h3>
             <label>學期<select id="tViewSem"></select></label>
             <div id="tCurrent"></div>
+          </div>
+          <div class="card" id="tFixCard" hidden>
+            <h3>更正教師姓名</h3>
+            <p class="muted">課表裡的姓名有錯字（例如罕見字匯入後變成問號或別的字）時，在這裡一次更正，這學期課表裡的這位老師會全部改好。系統會記住這個更正，之後匯入新課表時自動套用。</p>
+            <label>要更正的老師<select id="fixFrom"></select></label>
+            <label>正確的姓名<input id="fixTo" autocomplete="off"></label>
+            <label class="check"><input type="checkbox" id="fixRecords" checked> 同時更正這學期已存的巡堂紀錄（報表上的姓名也會改好）</label>
+            <button class="btn primary block" id="fixSave">更正</button>
           </div>
         </div>
 
@@ -223,6 +231,7 @@
             <label>說明欄（每行一點，印在事實代碼說明之後）<textarea id="sNotes" rows="5"></textarea></label>
             <label>核章欄職稱（用逗號分隔）<input id="sSign"></label>
             <label>會辦單位選項（用逗號分隔）<input id="sLiaison"></label>
+            <label>培力班名稱（用逗號分隔，顯示在巡堂畫面最下方；要新增請加在最後，不要調換順序）<input id="sSpecial"></label>
             <button class="btn primary block" id="sSave">儲存設定</button>
           </div>
           <div class="card">
@@ -339,6 +348,25 @@
         <p class="form-error" data-error></p>
         <div class="row">
           <button class="btn danger-outline" type="button" id="semDelete" hidden>刪除</button>
+          <button class="btn primary grow" type="submit">儲存</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 課表單節 -->
+  <div class="sheet-backdrop" id="lessonSheet" hidden>
+    <div class="sheet" role="dialog" aria-modal="true">
+      <div class="sheet-head">
+        <div class="sheet-title" id="lessonTitle"></div>
+        <button class="icon-btn" data-close aria-label="關閉">✕</button>
+      </div>
+      <form class="sheet-body" id="lessonForm">
+        <label>科目<input name="subject" autocomplete="off"></label>
+        <label>任課教師<input name="teacher" autocomplete="off"></label>
+        <p class="form-error" data-error></p>
+        <div class="row">
+          <button class="btn danger-outline" type="button" id="lessonClear" hidden>清除這一節</button>
           <button class="btn primary grow" type="submit">儲存</button>
         </div>
       </form>

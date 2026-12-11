@@ -154,6 +154,13 @@ main { padding: 12px 12px calc(84px + var(--safe-bottom)); max-width: 900px; mar
 .cls.flag { background: var(--warn-bg); border-color: #F6B7A6; }
 .cls.flag .cs { color: var(--warn); }
 .cls .mark { position: absolute; top: 6px; right: 8px; font-size: 14px; }
+.grade.special { margin-top: 20px; padding-top: 12px; border-top: 2px dashed var(--line); }
+.grade.special .grade-title { color: var(--primary); }
+.grade.special .classes { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
+.grade.special .cls .cn { font-size: 16px; }
+.tt-edit td.tt-cell { cursor: pointer; min-width: 64px; }
+.tt-edit td.tt-cell:hover { background: #EAF7FB; }
+.tt-add { color: #B5D3DE; }
 
 .bulk-bar { position: sticky; bottom: calc(66px + var(--safe-bottom)); padding: 6px 0; }
 
