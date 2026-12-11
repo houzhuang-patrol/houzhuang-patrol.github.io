@@ -864,7 +864,8 @@ $("#sSave").addEventListener("click", async () => {
   } catch (err) { toast(err.message, true); }
 });
 
-function renderCodeEditor(codes) {
+function renderCodeEditor(codes, sort = true) {
+  if (sort) codes = [...codes].sort(compareCodes); // 打開與儲存後依代碼排序；新增中的列不移動
   $("#cList").innerHTML = `<div class="code-edit muted"><span>代碼</span><span>說明（報表下方）</span><span>記錄文字</span><span></span></div>` +
     codes.map((c) => `<div class="code-edit">
       <input data-k="code" value="${esc(c.code)}"><input data-k="label" value="${esc(c.label)}"><input data-k="fact" value="${esc(c.fact)}">
@@ -891,7 +892,7 @@ function compareCodes(a, b) {
   return (a.code || "").localeCompare(b.code || "");
 }
 $("#cAdd").addEventListener("click", () => {
-  renderCodeEditor([...readCodeEditor(), { code: "", label: "", fact: "" }]);
+  renderCodeEditor([...readCodeEditor(), { code: "", label: "", fact: "" }], false);
 });
 $("#cSave").addEventListener("click", async () => {
   try {
