@@ -881,12 +881,22 @@ function readCodeEditor() {
 $("#cList").addEventListener("click", (e) => {
   if (e.target.closest("[data-del]")) e.target.closest(".code-edit").remove();
 });
+/** 事實代碼依類別（A、B、C…）再依編號排序，A-10 排在 A-9 後面。 */
+function compareCodes(a, b) {
+  const pa = /^([A-Za-z]*)\D*(\d*)/.exec(a.code || ""), pb = /^([A-Za-z]*)\D*(\d*)/.exec(b.code || "");
+  const ca = pa[1].toUpperCase(), cb = pb[1].toUpperCase();
+  if (ca !== cb) return ca < cb ? -1 : 1;
+  const na = pa[2] === "" ? Infinity : Number(pa[2]), nb = pb[2] === "" ? Infinity : Number(pb[2]);
+  if (na !== nb) return na - nb;
+  return (a.code || "").localeCompare(b.code || "");
+}
 $("#cAdd").addEventListener("click", () => {
   renderCodeEditor([...readCodeEditor(), { code: "", label: "", fact: "" }]);
 });
 $("#cSave").addEventListener("click", async () => {
   try {
-    state.codes = await api("saveCodes", { codes: readCodeEditor().filter((c) => c.code || c.label) });
+    const codes = readCodeEditor().filter((c) => c.code || c.label).sort(compareCodes);
+    state.codes = await api("saveCodes", { codes });
     renderCodeEditor(state.codes);
     toast("已儲存事實代碼");
   } catch (err) { toast(err.message, true); }
