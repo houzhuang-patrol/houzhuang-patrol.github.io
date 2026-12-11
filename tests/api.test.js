@@ -227,6 +227,12 @@ test("培力班：手動新增課表、可記錄、重新匯入全校課表時�
   ok(gas.call("importTimetable", { semesterId, rows: [[1, 1, 1, 1, "林老師", "國語"]] }, adminToken));
   const tt = ok(gas.call("getTimetable", { semesterId }, adminToken));
   assert.deepStrictEqual(tt.filter((t) => t[2] === 20), [[2, 3, 20, 1, "張老師", "國語培力"]]);
+  // 早修（節次 0）、同一節兩位老師
+  r = ok(gas.call("saveLesson", { semesterId, weekday: 2, period: 0, grade: 20, classNo: 2, subject: "國語、數學", teacher: "王老師、李老師" }, adminToken));
+  assert.ok(r.timetable.some((t) => t[1] === 0 && t[4] === "王老師、李老師"));
+  ok(gas.call("saveRecords", { records: [{ date: "2026-12-08", period: 0, grade: 20, classNo: 2, codes: ["A-1", "B-1"] }] }, adminToken));
+  assert.ok(ok(gas.call("getDay", { date: "2026-12-08" }, adminToken)).some((x) => x.period === 0 && x.grade === 20));
+  ok(gas.call("saveLesson", { semesterId, weekday: 2, period: 0, grade: 20, classNo: 2, subject: "", teacher: "" }, adminToken));
   // 清除這一節
   r = ok(gas.call("saveLesson", { semesterId, weekday: 2, period: 3, grade: 20, classNo: 1, subject: "", teacher: "" }, adminToken));
   assert.strictEqual(r.timetable.filter((t) => t[2] === 20).length, 0);

@@ -157,6 +157,11 @@ main { padding: 12px 12px calc(84px + var(--safe-bottom)); max-width: 900px; mar
 .tt-edit td.tt-cell { cursor: pointer; min-width: 64px; }
 .tt-edit td.tt-cell:hover { background: #EAF7FB; }
 .tt-add { color: #B5D3DE; }
+.tt-edit td.tt-cell > div + div { margin-top: 4px; padding-top: 4px; border-top: 1px dotted var(--line); }
+.pair { display: flex; gap: 8px; align-items: flex-end; }
+.pair-no { width: 22px; height: 22px; margin-bottom: 22px; border-radius: 50%; background: #DDF3FA; color: var(--primary); font-size: 13px; display: flex; align-items: center; justify-content: center; flex: none; }
+#lessonAddPair { margin-bottom: 8px; }
+.periods .pm { font-size: 13px; letter-spacing: -1px; }
 
 .bulk-bar { position: sticky; bottom: calc(66px + var(--safe-bottom)); padding: 6px 0; }
 

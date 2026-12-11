@@ -49,6 +49,7 @@ var DEFAULT_CODES = [
 
 // 培力班等不在全校課表裡的班級，以「年級 20」存放，班號 1、2、3… 對應設定中的名稱。
 var SPECIAL_GRADE = 20;
+// 節次 0 代表早修。
 
 var DEFAULT_SETTINGS = {
   schoolName: "苗栗縣頭份市后庄國小",
@@ -631,7 +632,7 @@ function apiSaveRecords(p, user) {
   items.forEach(function (it) {
     if (!isDateStr(it.date)) throw fail("日期格式錯誤");
     var period = Number(it.period), grade = Number(it.grade), classNo = Number(it.classNo);
-    if (!(period >= 1 && period <= 10) || !validGrade(grade) || !(classNo >= 1 && classNo <= 99)) throw fail("節次或班級資料錯誤");
+    if (!(period >= 0 && period <= 10) || !validGrade(grade) || !(classNo >= 1 && classNo <= 99)) throw fail("節次或班級資料錯誤");
     var codeList = (it.codes || []).filter(function (c) { return codes[c]; });
     var weekday = new Date(it.date + "T00:00:00Z").getUTCDay();
     var existing = it.id ? byId[it.id] : null;
@@ -763,7 +764,7 @@ function apiImportTimetable(p, admin) {
   var fix = teacherFixMap();
   var rows = (p.rows || []).map(function (r) {
     var o = { weekday: Number(r[0]), period: Number(r[1]), grade: Number(r[2]), classNo: Number(r[3]), teacher: replaceTeacher(r[4], fix), subject: String(r[5] || "") };
-    if (!(o.weekday >= 1 && o.weekday <= 5) || !(o.period >= 1 && o.period <= 10) || !(o.grade >= 1) || !(o.classNo >= 1)) {
+    if (!(o.weekday >= 1 && o.weekday <= 5) || !(o.period >= 0 && o.period <= 10) || !(o.grade >= 1) || !(o.classNo >= 1)) {
       throw fail("課表資料有誤：" + JSON.stringify(r));
     }
     return o;
@@ -791,7 +792,7 @@ function findSemester(id) {
 function apiSaveLesson(p, admin) {
   var sem = findSemester(p.semesterId);
   var wd = Number(p.weekday), period = Number(p.period), grade = Number(p.grade), classNo = Number(p.classNo);
-  if (!(wd >= 1 && wd <= 5) || !(period >= 1 && period <= 10) || !validGrade(grade) || !(classNo >= 1 && classNo <= 99)) throw fail("節次或班級資料錯誤");
+  if (!(wd >= 1 && wd <= 5) || !(period >= 0 && period <= 10) || !validGrade(grade) || !(classNo >= 1 && classNo <= 99)) throw fail("節次或班級資料錯誤");
   var subject = String(p.subject || "").trim(), teacher = String(p.teacher || "").trim();
   var hit = null;
   readAll("Timetable").forEach(function (t) {

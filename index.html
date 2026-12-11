@@ -362,8 +362,9 @@
         <button class="icon-btn" data-close aria-label="關閉">✕</button>
       </div>
       <form class="sheet-body" id="lessonForm">
-        <label>科目<input name="subject" autocomplete="off"></label>
-        <label>任課教師<input name="teacher" autocomplete="off"></label>
+        <div id="lessonPairs"></div>
+        <button class="btn sm" type="button" id="lessonAddPair">＋ 再加一位老師</button>
+        <p class="muted">同一節有兩位老師上不同科目（例如培力班國語、數學同時上）時，各填一列。不需要的列留空即可。</p>
         <p class="form-error" data-error></p>
         <div class="row">
           <button class="btn danger-outline" type="button" id="lessonClear" hidden>清除這一節</button>

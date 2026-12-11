@@ -15,8 +15,13 @@ const NORMAL_CODES = new Set(["A-1", "A-2", "B-1"]);
 // 后庄國小作息：第 1 節 08:50～09:30、第 2 節 09:40～10:20、第 3 節 10:40～11:20、第 4 節 11:30～12:10、
 // 第 5 節 13:30～14:10、第 6 節 14:20～15:00、第 7 節 15:10～15:50。
 // 上一節下課後就切到下一節（下課與午休時間顯示即將開始的那一節）。
+function periodLabel(p, compact) {
+  if (Number(p) === 0) return "早修";
+  return compact ? `第${p}節` : `第 ${p} 節`;
+}
+// 早修（節次 0）：08:40 以前；只有課表裡有早修的課時才會出現。
 const PERIOD_TIMES = [
-  [1, "00:00", "09:30"], [2, "09:30", "10:20"], [3, "10:20", "11:20"], [4, "11:20", "12:10"],
+  [0, "00:00", "08:40"], [1, "08:40", "09:30"], [2, "09:30", "10:20"], [3, "10:20", "11:20"], [4, "11:20", "12:10"],
   [5, "12:10", "14:10"], [6, "14:10", "15:00"], [7, "15:00", "24:00"],
 ];
 
@@ -249,6 +254,8 @@ function setTimetable(rows) {
     if (p > maxP) maxP = p;
   });
   state.classes = rows.length ? classesOf(rows) : [];
+  state.hasMorning = rows.some((r) => r[1] === 0);
+  if (!state.hasMorning && state.period === 0) state.period = 1;
   state.maxPeriod = maxP || 7;
   state.ttRows = rows;
 }
@@ -282,7 +289,9 @@ function periodNow() {
   const d = new Date();
   const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
   const hit = PERIOD_TIMES.find(([, s, e]) => hm >= s && hm < e);
-  const p = hit ? hit[0] : hm >= PERIOD_TIMES[PERIOD_TIMES.length - 1][2] ? PERIOD_TIMES.length : 1;
+  const lastP = PERIOD_TIMES[PERIOD_TIMES.length - 1];
+  let p = hit ? hit[0] : hm >= lastP[2] ? lastP[0] : 1;
+  if (p === 0 && !state.hasMorning) p = 1;
   return Math.min(p, state.maxPeriod);
 }
 function guessPeriod() {
@@ -311,7 +320,7 @@ function followClock() {
   if (state.date === today && p !== state.lastAutoPeriod) {
     state.lastAutoPeriod = p;
     state.period = p;
-    if (!$("#tabPatrol").hidden) { renderPatrol(); toast(`已切換到第 ${p} 節`); }
+    if (!$("#tabPatrol").hidden) { renderPatrol(); toast(`已切換到${periodLabel(p)}`); }
   }
 }
 setInterval(followClock, 30000);
@@ -395,11 +404,13 @@ function renderPatrol() {
   }
 
   const periodsEl = $("#pPeriods");
-  periodsEl.style.gridTemplateColumns = `repeat(${state.maxPeriod}, 1fr)`;
-  periodsEl.innerHTML = Array.from({ length: state.maxPeriod }, (_, i) => {
-    const p = i + 1;
+  const plist = Array.from({ length: state.maxPeriod }, (_, i) => i + 1);
+  if (state.hasMorning) plist.unshift(0);
+  periodsEl.style.gridTemplateColumns = `repeat(${plist.length}, 1fr)`;
+  periodsEl.innerHTML = plist.map((p) => {
     const n = new Set(recordsFor(p).map((r) => `${r.grade}-${r.classNo}`)).size;
-    return `<button data-p="${p}" class="${p === state.period ? "active" : ""}">${p}<small>${n ? n + " 班" : "節"}</small></button>`;
+    const big = p === 0 ? '<span class="pm">早修</span>' : p;
+    return `<button data-p="${p}" class="${p === state.period ? "active" : ""}">${big}<small>${n ? n + " 班" : p === 0 ? "&nbsp;" : "節"}</small></button>`;
   }).join("");
 
   const grid = $("#pGrid");
@@ -437,7 +448,7 @@ function renderPatrol() {
     html += "</div></div>";
   });
   grid.innerHTML = html;
-  $("#pProgress").textContent = `第 ${state.period} 節：本節有課 ${withClass} 班，已記錄 ${doneWithClass} 班`;
+  $("#pProgress").textContent = `${periodLabel(state.period)}：本節有課 ${withClass} 班，已記錄 ${doneWithClass} 班`;
   $("#pBar").style.width = withClass ? `${Math.round((doneWithClass / withClass) * 100)}%` : "0%";
   const remaining = withClass - doneWithClass;
   $("#pDone").hidden = !(withClass && remaining <= 0);
@@ -488,7 +499,7 @@ $("#pBulk").addEventListener("click", async () => {
     lookupTT(state.date, state.period, c.grade, c.classNo) && !recordForClass(state.period, c.grade, c.classNo));
   if (!targets.length) return;
   const names = targets.map((c) => className(c.grade, c.classNo)).join("、");
-  if (!confirm(`將第 ${state.period} 節以下 ${targets.length} 個班級記為「${codes.join("、")}」：\n${names}\n\n確定嗎？`)) return;
+  if (!confirm(`將${periodLabel(state.period)}以下 ${targets.length} 個班級記為「${codes.join("、")}」：\n${names}\n\n確定嗎？`)) return;
   const records = targets.map((c) => {
     const tt = lookupTT(state.date, state.period, c.grade, c.classNo);
     return {
@@ -522,7 +533,7 @@ function openRecordForm(rec, onDone) {
     autoFact: !rec.id || rec.fact === composeFact(codes),
   };
   const wd = weekdayOf(rec.date);
-  $("#fTitle").textContent = `${className(rec.grade, rec.classNo)}　第 ${rec.period} 節`;
+  $("#fTitle").textContent = `${className(rec.grade, rec.classNo)}　${periodLabel(rec.period)}`;
   $("#fSub").textContent = `${rec.date.slice(5).replace("-", "/")}（${WEEKDAY_NAMES[wd]}）${rec.id && rec.userId !== state.user.id ? "・巡堂人員：" + rec.userName : ""}`;
   $("#fSubject").value = rec.subject || "";
   $("#fTeacher").value = rec.teacher || "";
@@ -606,7 +617,7 @@ $("#fSave").addEventListener("click", async () => {
 
 $("#fDelete").addEventListener("click", async () => {
   const f = state.form;
-  if (!confirm(`確定刪除 ${className(f.rec.grade, f.rec.classNo)} 第 ${f.rec.period} 節的紀錄？`)) return;
+  if (!confirm(`確定刪除 ${className(f.rec.grade, f.rec.classNo)} ${periodLabel(f.rec.period)}的紀錄？`)) return;
   try {
     await api("deleteRecord", { id: f.rec.id, date: f.rec.date });
     state.dayRecords = state.dayRecords.filter((r) => r.id !== f.rec.id);
@@ -639,7 +650,7 @@ function renderRecordList(container, records, { showUser = false } = {}) {
     list.forEach((r) => {
       const extra = [r.note, r.liaison ? "會辦：" + r.liaison.replace(/,/g, "、") : ""].filter(Boolean).join("　");
       html += `<div class="rec${isFlagged(r) ? " flag" : ""}" data-id="${esc(r.id)}">
-        <div class="rc">${className(r.grade, r.classNo)}<div class="rm">第${r.period}節</div></div>
+        <div class="rc">${className(r.grade, r.classNo)}<div class="rm">${periodLabel(r.period, true)}</div></div>
         <div class="rd"><div>${esc(codesOf(r).join(" "))}　${esc(r.subject)}　${esc(r.teacher)}</div>
         ${extra ? `<div class="rm">${esc(extra)}</div>` : ""}
         ${showUser ? `<div class="rm">${esc(r.userName)}</div>` : ""}</div></div>`;
@@ -925,8 +936,9 @@ function parseTimetable(rows) {
   if (missing.length) throw new Error(`找不到這些欄位：${missing.join("、")}。目前的表頭是：${header.join("、")}`);
   const out = [], errors = [], seen = new Map();
   rows.slice(1).forEach((r, n) => {
-    const wd = parseWeekday(r[idx.weekday]), p = parseNum(r[idx.period]), g = parseNum(r[idx.grade]), c = parseNum(r[idx.classNo]);
-    if (!(wd >= 1 && wd <= 5) || !(p >= 1 && p <= 10) || !(g >= 1) || !(c >= 1)) {
+    const wd = parseWeekday(r[idx.weekday]), g = parseNum(r[idx.grade]), c = parseNum(r[idx.classNo]);
+    const p = /早/.test(String(r[idx.period] ?? "")) ? 0 : parseNum(r[idx.period]);
+    if (!(wd >= 1 && wd <= 5) || !(p >= 0 && p <= 10) || !(g >= 1) || !(c >= 1)) {
       errors.push(`第 ${n + 2} 列：${r.join(" / ")}`);
       return;
     }
@@ -1123,10 +1135,11 @@ function drawTimetableGrid(semId) {
     if (rg === g && rc === c) tt.set(`${wd}|${p}`, { teacher, subject });
   });
   let html = `<table class="simple tt-edit"><tr><th>節</th>${[1, 2, 3, 4, 5].map((d) => `<th>${WEEKDAY_NAMES[d]}</th>`).join("")}</tr>`;
-  for (let p = 1; p <= maxP; p++) {
-    html += `<tr><td>${p}</td>${[1, 2, 3, 4, 5].map((d) => {
+  for (let p = 0; p <= maxP; p++) {
+    html += `<tr><td>${p === 0 ? "早修" : p}</td>${[1, 2, 3, 4, 5].map((d) => {
       const t = tt.get(`${d}|${p}`);
-      return `<td class="tt-cell" data-d="${d}" data-p="${p}">${t ? `${esc(t.subject)}<div class="muted">${esc(t.teacher)}</div>` : '<span class="tt-add">＋</span>'}</td>`;
+      const body = t ? lessonPairs(t.subject, t.teacher).map(([s, te]) => `<div>${esc(s)}<div class="muted">${esc(te)}</div></div>`).join("") : '<span class="tt-add">＋</span>';
+      return `<td class="tt-cell" data-d="${d}" data-p="${p}">${body}</td>`;
     }).join("")}</tr>`;
   }
   $("#tGrid").innerHTML = html + "</table>";
@@ -1138,18 +1151,36 @@ function drawTimetableGrid(semId) {
   };
 }
 
+/** 一節有多位老師時，科目與教師用「、」分隔，依順序一一對應。 */
+function lessonPairs(subject, teacher) {
+  const s = String(subject || "").split("、"), t = String(teacher || "").split("、");
+  return Array.from({ length: Math.max(s.length, t.length) }, (_, i) => [s[i] || "", t[i] || ""]).filter(([a, b]) => a || b);
+}
+
+function pairRow(subject = "", teacher = "", n = 1) {
+  return `<div class="pair"><div class="pair-no">${n}</div>
+    <label class="grow">科目<input data-k="subject" value="${esc(subject)}" autocomplete="off"></label>
+    <label class="grow">任課教師<input data-k="teacher" value="${esc(teacher)}" autocomplete="off"></label></div>`;
+}
+
 let editingLesson = null;
 function openLessonForm(l) {
   editingLesson = l;
   const f = $("#lessonForm");
   showFormError(f, "");
-  $("#lessonTitle").textContent = `${className(l.grade, l.classNo)}　星期${WEEKDAY_NAMES[l.weekday]} 第 ${l.period} 節`;
-  f.subject.value = l.subject;
-  f.teacher.value = l.teacher;
+  $("#lessonTitle").textContent = `${className(l.grade, l.classNo)}　星期${WEEKDAY_NAMES[l.weekday]} ${periodLabel(l.period)}`;
+  const pairs = lessonPairs(l.subject, l.teacher);
+  // 培力班預設兩位老師的欄位
+  while (pairs.length < (l.grade === SPECIAL_GRADE ? 2 : 1)) pairs.push(["", ""]);
+  $("#lessonPairs").innerHTML = pairs.map(([s, t], i) => pairRow(s, t, i + 1)).join("");
   $("#lessonClear").hidden = !(l.subject || l.teacher);
   $("#lessonSheet").hidden = false;
-  f.subject.focus();
+  $("#lessonPairs input").focus();
 }
+$("#lessonAddPair").addEventListener("click", () => {
+  const n = $$("#lessonPairs .pair").length + 1;
+  $("#lessonPairs").insertAdjacentHTML("beforeend", pairRow("", "", n));
+});
 
 async function saveLesson(subject, teacher) {
   const l = editingLesson;
@@ -1164,15 +1195,21 @@ async function saveLesson(subject, teacher) {
 }
 $("#lessonForm").addEventListener("submit", (e) => {
   e.preventDefault();
-  const f = e.target;
-  saveLesson(f.subject.value.trim(), f.teacher.value.trim());
+  const pairs = $$("#lessonPairs .pair").map((row) => [$('[data-k="subject"]', row).value.trim().replace(/、/g, " "), $('[data-k="teacher"]', row).value.trim().replace(/、/g, " ")])
+    .filter(([s, t]) => s || t);
+  saveLesson(pairs.map((x) => x[0]).join("、"), pairs.map((x) => x[1]).join("、"));
 });
 $("#lessonClear").addEventListener("click", () => saveLesson("", ""));
 
 /** 更新快取中的課表；若是巡堂畫面正在用的學期，也一併更新。 */
 function applyTimetable(semId, rows) {
   state.ttCache.set(semId, rows);
-  if (semId === state.ttSemId) { setTimetable(rows); state.dayRecordsDate = ""; }
+  if (semId === state.ttSemId) {
+    const auto = state.period === state.lastAutoPeriod;
+    setTimetable(rows);
+    if (auto) state.period = guessPeriod(); // 例如剛新增早修的課
+    state.dayRecordsDate = "";
+  }
 }
 
 /* 更正教師姓名 */
@@ -1343,7 +1380,7 @@ function renderReportPage(report, person, recs) {
   const body = recs.length ? recs.map((r) => {
     const note = [r.note, r.liaison ? "會辦：" + r.liaison.replace(/,/g, "、") : ""].filter(Boolean).join("\n");
     return `<tr><td>${Number(r.date.slice(5, 7))}/${Number(r.date.slice(8))}</td><td>${WEEKDAY_NAMES[weekdayOf(r.date)]}</td>
-      <td>第${r.period}節</td><td>${className(r.grade, r.classNo)}</td><td>${esc(r.subject)}</td><td>${esc(r.teacher)}</td>
+      <td>${periodLabel(r.period, true)}</td><td>${className(r.grade, r.classNo)}</td><td>${esc(r.subject)}</td><td>${esc(r.teacher)}</td>
       <td class="pre">${esc(codesOf(r).join("\n"))}</td><td class="pre">${esc(r.fact)}</td><td class="pre l">${esc(note)}</td></tr>`;
   }).join("") : `<tr class="rpt-empty"><td colspan="9">${report.emptyText}</td></tr>`;
 
@@ -1479,7 +1516,7 @@ async function exportExcel(report) {
       const note = [r.note, r.liaison ? "會辦：" + splitList(r.liaison).join("、") : ""].filter(Boolean).join("\n");
       put(ws, row, 1, row, 1, new Date(Date.UTC(ry, rm - 1, rd)), { numFmt: "m/d" });
       put(ws, row, 2, row, 2, WEEKDAY_NAMES[weekdayOf(r.date)]);
-      put(ws, row, 3, row, 3, `第${r.period}節`);
+      put(ws, row, 3, row, 3, periodLabel(r.period, true));
       put(ws, row, 4, row, 4, className(r.grade, r.classNo));
       put(ws, row, 5, row, 5, r.subject);
       put(ws, row, 6, row, 6, r.teacher);
