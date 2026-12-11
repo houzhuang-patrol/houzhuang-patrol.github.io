@@ -564,8 +564,8 @@ function renderFormChips() {
   $("#fCodes").innerHTML = cats.map(([cat, title]) => {
     const list = state.codes.filter((c) => c.category === cat);
     if (!list.length) return "";
-    return `<div class="code-group"><div class="field-label">${esc(title)}</div><div class="chips">${list.map((c) =>
-      `<button type="button" class="chip${f.codes.has(c.code) ? " on" : ""}${NORMAL_CODES.has(c.code) ? "" : " bad"}" data-code="${esc(c.code)}" data-cat="${esc(cat)}"><b>${esc(c.code)}</b>${esc(c.fact || c.label)}</button>`
+    return `<div class="code-group"><div class="field-label">${esc(title)}</div><div class="chips grid3">${list.map((c) =>
+      `<button type="button" class="chip code${f.codes.has(c.code) ? " on" : ""}${NORMAL_CODES.has(c.code) ? "" : " bad"}" data-code="${esc(c.code)}" data-cat="${esc(cat)}"><b>${esc(c.code)}</b><span>${esc(c.fact || c.label)}</span></button>`
     ).join("")}</div></div>`;
   }).join("");
   const opts = (state.settings.liaisonOptions || "").split(/[,，]/).map((s) => s.trim()).filter(Boolean);
