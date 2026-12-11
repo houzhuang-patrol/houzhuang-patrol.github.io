@@ -32,6 +32,7 @@ var SCHEMAS = {
   Records: [
     "id", "date", "weekday", "period", "grade", "classNo", "subject", "teacher",
     "codes", "fact", "note", "liaison", "userId", "userName", "createdAt", "updatedAt",
+    "status", // 空白：照課表；sub：代課；swap：已調課
   ],
   ChangeLog: ["at", "userName", "action", "detail"],
 };
@@ -148,7 +149,7 @@ function ss() {
   return _ss;
 }
 
-var SCHEMA_VERSION = "3";
+var SCHEMA_VERSION = "4";
 
 function ensureSheets() {
   var cache = CacheService.getScriptCache();
@@ -647,6 +648,7 @@ function apiSaveRecords(p, user) {
       subject: String(it.subject || "").trim(), teacher: String(it.teacher || "").trim(),
       codes: codeList.join(","), fact: String(it.fact || "").trim(), note: String(it.note || "").trim(),
       liaison: (it.liaison || []).join(","),
+      status: it.status === "sub" || it.status === "swap" ? it.status : "",
       userId: ownerId, userName: ownerName,
       createdAt: existing ? existing.createdAt : now, updatedAt: now,
     };

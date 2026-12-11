@@ -189,6 +189,8 @@ main { padding: 12px 12px calc(84px + var(--safe-bottom)); max-width: 900px; mar
 .chip b { margin-right: 4px; }
 .chip.on { background: var(--primary-light); border-color: var(--primary-light); color: #fff; }
 .chip.on.bad { background: var(--warn); border-color: var(--warn); }
+#fStatus { margin-bottom: 6px; }
+#fOrig { margin: 0 0 8px; }
 
 /* 清單 */
 .day-group { margin-bottom: 14px; }

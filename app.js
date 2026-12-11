@@ -69,6 +69,12 @@ function className(grade, classNo) {
   if (Number(grade) === SPECIAL_GRADE) return specialNames()[classNo - 1] || `培力${classNo}`;
   return `${grade}-${classNo}`;
 }
+/** 報表上的任課教師：代課、調課時在姓名後註明。 */
+const STATUS_TEXT = { sub: "代課", swap: "調課" };
+function teacherText(r) {
+  const tag = STATUS_TEXT[r.status];
+  return tag ? `${r.teacher || ""}（${tag}）` : r.teacher || "";
+}
 function gradeTitle(g) { return Number(g) === SPECIAL_GRADE ? "培力班" : `${GRADE_NAMES[g] || g} 年級`; }
 /** 課表裡的班級，加上設定中的培力班（排在最後）。 */
 function classesOf(rows) {
@@ -535,8 +541,12 @@ function openRecordForm(rec, onDone) {
   const wd = weekdayOf(rec.date);
   $("#fTitle").textContent = `${className(rec.grade, rec.classNo)}　${periodLabel(rec.period)}`;
   $("#fSub").textContent = `${rec.date.slice(5).replace("-", "/")}（${WEEKDAY_NAMES[wd]}）${rec.id && rec.userId !== state.user.id ? "・巡堂人員：" + rec.userName : ""}`;
+  const orig = lookupTT(rec.date, rec.period, rec.grade, rec.classNo);
+  state.form.orig = orig || { subject: "", teacher: "" };
+  state.form.status = rec.status || "";
   $("#fSubject").value = rec.subject || "";
   $("#fTeacher").value = rec.teacher || "";
+  renderStatus();
   $("#fNote").value = rec.note || "";
   $("#fFact").value = rec.id ? rec.fact : composeFact(codes);
   $("#fDelete").hidden = !rec.id;
@@ -562,6 +572,29 @@ function renderFormChips() {
   $("#fLiaison").innerHTML = opts.map((o) =>
     `<button type="button" class="chip${f.liaison.has(o) ? " on" : ""}" data-l="${esc(o)}">${esc(o)}</button>`).join("");
 }
+
+/* 上課狀況：照課表／代課／已調課 */
+function renderStatus() {
+  const f = state.form, st = f.status;
+  $$("#fStatus [data-st]").forEach((b) => b.classList.toggle("on", b.dataset.st === st));
+  $("#fSubjectLabel").textContent = st === "swap" ? "調課後的科目" : "上課科目";
+  $("#fTeacherLabel").textContent = st === "sub" ? "代課教師" : st === "swap" ? "調課後的教師" : "任課教師";
+  $("#fTeacher").placeholder = st === "sub" ? "代課老師姓名（不知道可留空）" : "";
+  const o = f.orig;
+  $("#fOrig").hidden = !st || !(o.subject || o.teacher);
+  $("#fOrig").textContent = `原課表：${o.subject || "—"}／${o.teacher || "—"}`;
+}
+$("#fStatus").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-st]");
+  if (!b) return;
+  const f = state.form, st = b.dataset.st;
+  if (st === f.status) return;
+  f.status = st;
+  if (st === "") { $("#fSubject").value = f.orig.subject; $("#fTeacher").value = f.orig.teacher; }
+  if (st === "sub") { if (!$("#fSubject").value) $("#fSubject").value = f.orig.subject; $("#fTeacher").value = ""; $("#fTeacher").focus(); }
+  if (st === "swap") { $("#fSubject").value = ""; $("#fTeacher").value = ""; $("#fSubject").focus(); }
+  renderStatus();
+});
 
 $("#fCodes").addEventListener("click", (e) => {
   const b = e.target.closest("[data-code]");
@@ -603,7 +636,7 @@ $("#fSave").addEventListener("click", async () => {
   const rec = {
     id: f.rec.id || undefined,
     date: f.rec.date, period: f.rec.period, grade: f.rec.grade, classNo: f.rec.classNo,
-    subject: $("#fSubject").value, teacher: $("#fTeacher").value,
+    subject: $("#fSubject").value, teacher: $("#fTeacher").value, status: f.status,
     codes, fact: $("#fFact").value, note: $("#fNote").value, liaison: [...f.liaison],
   };
   try {
@@ -651,7 +684,7 @@ function renderRecordList(container, records, { showUser = false } = {}) {
       const extra = [r.note, r.liaison ? "會辦：" + r.liaison.replace(/,/g, "、") : ""].filter(Boolean).join("　");
       html += `<div class="rec${isFlagged(r) ? " flag" : ""}" data-id="${esc(r.id)}">
         <div class="rc">${className(r.grade, r.classNo)}<div class="rm">${periodLabel(r.period, true)}</div></div>
-        <div class="rd"><div>${esc(codesOf(r).join(" "))}　${esc(r.subject)}　${esc(r.teacher)}</div>
+        <div class="rd"><div>${esc(codesOf(r).join(" "))}　${esc(r.subject)}　${esc(teacherText(r))}</div>
         ${extra ? `<div class="rm">${esc(extra)}</div>` : ""}
         ${showUser ? `<div class="rm">${esc(r.userName)}</div>` : ""}</div></div>`;
     });
@@ -1380,7 +1413,7 @@ function renderReportPage(report, person, recs) {
   const body = recs.length ? recs.map((r) => {
     const note = [r.note, r.liaison ? "會辦：" + r.liaison.replace(/,/g, "、") : ""].filter(Boolean).join("\n");
     return `<tr><td>${Number(r.date.slice(5, 7))}/${Number(r.date.slice(8))}</td><td>${WEEKDAY_NAMES[weekdayOf(r.date)]}</td>
-      <td>${periodLabel(r.period, true)}</td><td>${className(r.grade, r.classNo)}</td><td>${esc(r.subject)}</td><td>${esc(r.teacher)}</td>
+      <td>${periodLabel(r.period, true)}</td><td>${className(r.grade, r.classNo)}</td><td>${esc(r.subject)}</td><td>${esc(teacherText(r))}</td>
       <td class="pre">${esc(codesOf(r).join("\n"))}</td><td class="pre">${esc(r.fact)}</td><td class="pre l">${esc(note)}</td></tr>`;
   }).join("") : `<tr class="rpt-empty"><td colspan="9">${report.emptyText}</td></tr>`;
 
@@ -1519,7 +1552,7 @@ async function exportExcel(report) {
       put(ws, row, 3, row, 3, periodLabel(r.period, true));
       put(ws, row, 4, row, 4, className(r.grade, r.classNo));
       put(ws, row, 5, row, 5, r.subject);
-      put(ws, row, 6, row, 6, r.teacher);
+      put(ws, row, 6, row, 6, teacherText(r));
       put(ws, row, 7, row, 7, codesOf(r).join("\n"));
       put(ws, row, 8, row, 8, r.fact, { alignment: { horizontal: "left" } });
       put(ws, row, 9, row, 10, note, { alignment: { horizontal: note ? "left" : "center" } });

@@ -284,9 +284,16 @@
         <button class="icon-btn" data-close aria-label="關閉">✕</button>
       </div>
       <div class="sheet-body">
+        <div class="field-label">上課狀況</div>
+        <div class="chips" id="fStatus">
+          <button type="button" class="chip" data-st="">照課表</button>
+          <button type="button" class="chip" data-st="sub">本節為代課老師</button>
+          <button type="button" class="chip" data-st="swap">已調課</button>
+        </div>
+        <p class="muted" id="fOrig" hidden></p>
         <div class="row">
-          <label class="grow">上課科目<input id="fSubject"></label>
-          <label class="grow">任課教師<input id="fTeacher"></label>
+          <label class="grow"><span id="fSubjectLabel">上課科目</span><input id="fSubject"></label>
+          <label class="grow"><span id="fTeacherLabel">任課教師</span><input id="fTeacher"></label>
         </div>
         <div id="fCodes"></div>
         <label>教學事實記錄<textarea id="fFact" rows="2"></textarea></label>

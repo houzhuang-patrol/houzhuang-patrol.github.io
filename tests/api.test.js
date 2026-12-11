@@ -254,6 +254,28 @@ test("更正教師姓名：課表、巡堂紀錄一起改，之後匯入自動�
   assert.strictEqual(gas.call("renameTeacher", { semesterId, from: "沒有這人", to: "x" }, adminToken).ok, false);
 });
 
+test("代課、調課：記錄上課狀況", () => {
+  const saved = ok(gas.call("saveRecords", { records: [
+    { date: "2026-12-09", period: 2, grade: 3, classNo: 3, subject: "國語", teacher: "代課張老師", status: "sub", codes: ["A-1", "B-1"] },
+    { date: "2026-12-09", period: 3, grade: 3, classNo: 3, subject: "體育", teacher: "李老師", status: "swap", codes: ["A-1", "B-1"] },
+    { date: "2026-12-09", period: 4, grade: 3, classNo: 3, subject: "數學", teacher: "王老師", status: "亂填", codes: ["A-1", "B-1"] },
+  ] }, adminToken));
+  assert.deepStrictEqual(saved.map((r) => r.status), ["sub", "swap", ""]);
+  const day = ok(gas.call("getDay", { date: "2026-12-09" }, adminToken)).filter((r) => r.grade === 3 && r.classNo === 3);
+  assert.deepStrictEqual(day.map((r) => r.status).sort(), ["", "sub", "swap"]);
+});
+
+test("舊版紀錄表自動加上「上課狀況」欄位", () => {
+  const { createGas } = require("./gasMock");
+  const old = createGas();
+  old.call("bootstrap");
+  const rs = old.sheets.get("Records");
+  rs._data[0].pop(); // 拿掉 status 表頭，模擬舊版
+  old.cacheStore.clear();
+  old.call("bootstrap");
+  assert.strictEqual(rs._data[0][16], "status");
+});
+
 test("不合法的請求內容", () => {
   assert.strictEqual(JSON.parse(gas.raw("not json")).ok, false);
   assert.strictEqual(gas.call("nope", {}).ok, false);
