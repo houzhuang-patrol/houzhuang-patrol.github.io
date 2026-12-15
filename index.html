@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0a6e9c">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <title>巡堂紀錄系統</title>
-  <link rel="stylesheet" href="style.css?v=20261211">
+  <link rel="stylesheet" href="style.css?v=20261215">
 </head>
 <body>
   <div id="toast" class="toast" hidden></div>
@@ -115,7 +115,8 @@
       <!-- 管理 -->
       <section id="tabAdmin" class="tab" hidden>
         <nav class="seg" id="adminNav">
-          <button data-sub="report" class="active">月報表</button>
+          <button data-sub="alerts" class="active">需關注<span class="badge inline" data-badge hidden></span></button>
+          <button data-sub="report">月報表</button>
           <button data-sub="records">紀錄查詢</button>
           <button data-sub="history">歷史資料</button>
           <button data-sub="users">帳號</button>
@@ -124,7 +125,24 @@
           <button data-sub="settings">設定</button>
         </nav>
 
-        <div class="sub" data-sub="report">
+        <div class="sub" data-sub="alerts">
+          <div class="card">
+            <div class="row between">
+              <h3>需關注的紀錄</h3>
+              <select id="aRange" class="inline-select">
+                <option value="7">近 7 天</option>
+                <option value="14" selected>近 14 天</option>
+                <option value="month">本月</option>
+                <option value="sem">本學期</option>
+              </select>
+            </div>
+            <p class="muted">選了需關注代碼的紀錄會直接列在這裡，不用一筆一筆點開。還沒看過的標「新」，「管理」上的紅色數字就是還沒看過的筆數。點卡片可以查看或修改。</p>
+            <p class="muted" id="aCount"></p>
+          </div>
+          <div id="aList"></div>
+        </div>
+
+        <div class="sub" data-sub="report" hidden>
           <div class="card">
             <h3>列印月報表</h3>
             <label>月份<input type="month" id="rMonth"></label>
@@ -143,7 +161,7 @@
               <label class="grow">月份<input type="month" id="qMonth"></label>
               <label class="grow">巡堂人員<select id="qUser"></select></label>
             </div>
-            <label class="check"><input type="checkbox" id="qAbnormal"> 只顯示需關注的紀錄（A-1、A-2、B-1 以外的代碼）</label>
+            <label class="check"><input type="checkbox" id="qAbnormal"> 只顯示需關注的紀錄（選了沒勾「正常」的代碼）</label>
           </div>
           <div id="qList"></div>
         </div>
@@ -236,7 +254,7 @@
           </div>
           <div class="card">
             <h3>事實代碼</h3>
-            <p class="muted">代碼開頭的英文字母是類別：A 教學、B 學生，同類只能選一個；C 類可複選。「記錄文字」會自動帶入報表的「教學事實記錄」欄。</p>
+            <p class="muted">代碼開頭的英文字母是類別：A 教學、B 學生，同類只能選一個；C 類可複選。「記錄文字」會自動帶入報表的「教學事實記錄」欄。勾選「正常」的代碼不會被標示；沒勾的代碼會標成需關注（橘色），並列在「需關注」頁。</p>
             <div id="cList"></div>
             <div class="row">
               <button class="btn sm" id="cAdd">＋ 新增代碼</button>
@@ -268,7 +286,7 @@
     <nav class="tabbar" id="tabbar">
       <button data-tab="Patrol" class="active"><span class="ico">✎</span>巡堂</button>
       <button data-tab="Mine"><span class="ico">☰</span>我的紀錄</button>
-      <button data-tab="Admin" data-admin hidden><span class="ico">⚙</span>管理</button>
+      <button data-tab="Admin" data-admin hidden><span class="ico">⚙<span class="badge" data-badge hidden></span></span>管理</button>
       <button data-tab="Me"><span class="ico">☺</span>帳號</button>
     </nav>
   </div>
@@ -391,7 +409,7 @@
     <div id="printPages"></div>
   </div>
 
-  <script src="config.js?v=20261211"></script>
-  <script src="app.js?v=20261211"></script>
+  <script src="config.js?v=20261215"></script>
+  <script src="app.js?v=20261215"></script>
 </body>
 </html>

@@ -25,7 +25,7 @@ var SCHEMAS = {
   Users: ["id", "username", "name", "title", "role", "active", "salt", "hash", "createdAt", "updatedAt"],
   Sessions: ["token", "userId", "expiresAt"],
   Settings: ["key", "value"],
-  Codes: ["code", "category", "label", "fact", "sort"],
+  Codes: ["code", "category", "label", "fact", "sort", "normal"], // normal：1 正常、0 需關注
   // 每個學期一份課表（以 semesterId 區分）；巡堂日期落在哪個學期，就用那個學期的課表。
   Semesters: ["id", "label", "startDate", "endDate", "createdAt"],
   Timetable: ["weekday", "period", "grade", "classNo", "teacher", "subject", "semesterId"],
@@ -47,6 +47,8 @@ var DEFAULT_CODES = [
   ["C-1", "C", "校園安全及偶發事件處理", "校園安全／偶發事件", 7],
   ["C-2", "C", "環境衛生待清理", "環境衛生待清理", 8],
 ];
+// 舊版沒有「正常」欄時，沿用原本的預設
+var LEGACY_NORMAL = { "A-1": true, "A-2": true, "B-1": true };
 
 // 培力班等不在全校課表裡的班級，以「年級 20」存放，班號 1、2、3… 對應設定中的名稱。
 var SPECIAL_GRADE = 20;
@@ -149,7 +151,7 @@ function ss() {
   return _ss;
 }
 
-var SCHEMA_VERSION = "4";
+var SCHEMA_VERSION = "5";
 
 function ensureSheets() {
   var cache = CacheService.getScriptCache();
@@ -182,7 +184,7 @@ function ensureSheetsNow() {
     sheet.setFrozenRows(1);
     if (name === "Codes") {
       writeAll("Codes", DEFAULT_CODES.map(function (c) {
-        return { code: c[0], category: c[1], label: c[2], fact: c[3], sort: c[4] };
+        return { code: c[0], category: c[1], label: c[2], fact: c[3], sort: c[4], normal: LEGACY_NORMAL[c[0]] ? "1" : "0" };
       }));
     }
     if (name === "Settings") {
@@ -394,7 +396,10 @@ function getSettings() {
 
 function getCodes() {
   return readAll("Codes")
-    .map(function (c) { return { code: c.code, category: c.category, label: c.label, fact: c.fact, sort: Number(c.sort) || 0 }; })
+    .map(function (c) {
+      var normal = c.normal === "" ? !!LEGACY_NORMAL[c.code] : c.normal === "1";
+      return { code: c.code, category: c.category, label: c.label, fact: c.fact, sort: Number(c.sort) || 0, normal: normal };
+    })
     .sort(function (a, b) { return a.sort - b.sort; });
 }
 
@@ -739,7 +744,7 @@ function apiSaveCodes(p, admin) {
     if (seen[code]) throw fail("代碼「" + code + "」重複");
     seen[code] = true;
     var cat = String(c.category || code.charAt(0)).toUpperCase();
-    return { code: code, category: cat, label: requireStr(c.label, "代碼說明"), fact: String(c.fact || c.label).trim(), sort: i + 1 };
+    return { code: code, category: cat, label: requireStr(c.label, "代碼說明"), fact: String(c.fact || c.label).trim(), sort: i + 1, normal: c.normal ? "1" : "0" };
   });
   if (!rows.length) throw fail("至少需要一個事實代碼");
   writeAll("Codes", rows);

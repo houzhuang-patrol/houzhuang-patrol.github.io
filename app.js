@@ -10,7 +10,13 @@ const TOKEN_KEY = "patrol.token";
 const WEEKDAY_NAMES = ["日", "一", "二", "三", "四", "五", "六"];
 const GRADE_NAMES = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
 // 視為「正常」的代碼；其餘代碼（A-3、B-2、B-3、C 類…）在畫面與查詢中標示為需關注。
-const NORMAL_CODES = new Set(["A-1", "A-2", "B-1"]);
+// 舊版後端沒有「正常」設定時的預設
+const LEGACY_NORMAL = new Set(["A-1", "A-2", "B-1"]);
+function isNormalCode(code) {
+  const c = state.codes.find((x) => x.code === code);
+  if (c && typeof c.normal === "boolean") return c.normal;
+  return LEGACY_NORMAL.has(code);
+}
 // 依目前時間預選節次（只是預設值，老師仍可自行點選）。
 // 后庄國小作息：第 1 節 08:50～09:30、第 2 節 09:40～10:20、第 3 節 10:40～11:20、第 4 節 11:30～12:10、
 // 第 5 節 13:30～14:10、第 6 節 14:20～15:00、第 7 節 15:10～15:50。
@@ -85,7 +91,11 @@ function classesOf(rows) {
 }
 function codesOf(rec) { return rec.codes ? rec.codes.split(",").filter(Boolean) : []; }
 function splitList(s) { return String(s || "").split(/[,，]/).map((x) => x.trim()).filter(Boolean); }
-function isFlagged(rec) { return codesOf(rec).some((c) => !NORMAL_CODES.has(c)); }
+function isFlagged(rec) { return codesOf(rec).some((c) => !isNormalCode(c)); }
+/** 需關注代碼的記錄文字，例如「教學異常待觀察、學生干擾秩序」。 */
+function flagText(rec) {
+  return codesOf(rec).filter((c) => !isNormalCode(c)).map((c) => state.codes.find((x) => x.code === c)?.fact || c).join("、");
+}
 function userLabel(u) { return u ? `${u.title ? u.title + " " : ""}${u.name}` : ""; }
 
 let toastTimer = null;
@@ -278,7 +288,9 @@ function enterApp() {
   $("#meName").textContent = userLabel(u);
   $("#meInfo").textContent = `帳號：${u.username}・${u.role === "admin" ? "管理員" : "巡堂人員"}`;
   // 換人登入時清掉上一位使用者的畫面狀態
-  $$("#adminNav button").forEach((b) => b.classList.toggle("active", b.dataset.sub === "report"));
+  $$("#adminNav button").forEach((b) => b.classList.toggle("active", b.dataset.sub === "alerts"));
+  $$("#tabAdmin .sub").forEach((s) => { s.hidden = s.dataset.sub !== "alerts"; });
+  if (u.role === "admin") refreshAlertBadge();
   $("#qUser").innerHTML = "";
   if (!state.date || state.autoDate !== false) { state.date = todayStr(); state.autoDate = true; }
   state.dayRecords = state.initDay === state.date ? state.initDayRecords : [];
@@ -340,7 +352,7 @@ function switchTab(name) {
   window.scrollTo(0, 0);
   if (name === "Patrol") loadDay(true);
   if (name === "Mine") loadMine();
-  if (name === "Admin") switchSub($("#adminNav .active")?.dataset.sub || "report");
+  if (name === "Admin") switchSub($("#adminNav .active")?.dataset.sub || "alerts");
 }
 
 $("#tabbar").addEventListener("click", (e) => {
@@ -446,7 +458,7 @@ function renderPatrol() {
       if (rec) {
         const flag = isFlagged(rec);
         cls += flag ? " flag" : " done";
-        sub = codesOf(rec).join(" ") || "已記錄";
+        sub = flag ? flagText(rec) : codesOf(rec).join(" ") || "已記錄";
         mark = flag ? "⚠" : "✓";
       } else if (!tt) cls += " noclass";
       html += `<button class="${cls}" data-g="${c.grade}" data-c="${c.classNo}"><div class="cn">${className(c.grade, c.classNo)}</div><div class="cs">${esc(sub)}</div>${mark ? `<span class="mark">${mark}</span>` : ""}</button>`;
@@ -489,7 +501,7 @@ $("#pGrid").addEventListener("click", (e) => {
 function defaultCodes() {
   const out = [];
   ["A", "B"].forEach((cat) => {
-    const c = state.codes.find((x) => x.category === cat);
+    const c = state.codes.find((x) => x.category === cat && isNormalCode(x.code)) || state.codes.find((x) => x.category === cat);
     if (c) out.push(c.code);
   });
   return out;
@@ -565,7 +577,7 @@ function renderFormChips() {
     const list = state.codes.filter((c) => c.category === cat);
     if (!list.length) return "";
     return `<div class="code-group"><div class="field-label">${esc(title)}</div><div class="chips grid3">${list.map((c) =>
-      `<button type="button" class="chip code${f.codes.has(c.code) ? " on" : ""}${NORMAL_CODES.has(c.code) ? "" : " bad"}" data-code="${esc(c.code)}" data-cat="${esc(cat)}"><b>${esc(c.code)}</b><span>${esc(c.fact || c.label)}</span></button>`
+      `<button type="button" class="chip code${f.codes.has(c.code) ? " on" : ""}${isNormalCode(c.code) ? "" : " bad"}" data-code="${esc(c.code)}" data-cat="${esc(cat)}"><b>${esc(c.code)}</b><span>${esc(c.fact || c.label)}</span></button>`
     ).join("")}</div></div>`;
   }).join("");
   const opts = (state.settings.liaisonOptions || "").split(/[,，]/).map((s) => s.trim()).filter(Boolean);
@@ -630,7 +642,7 @@ $("#fSave").addEventListener("click", async () => {
   const f = state.form;
   const codes = orderedCodes(f.codes);
   if (!codes.length) { $("#fError").textContent = "請至少選擇一個事實代碼"; return; }
-  if (codes.some((c) => !NORMAL_CODES.has(c)) && !$("#fNote").value.trim()) {
+  if (codes.some((c) => !isNormalCode(c)) && !$("#fNote").value.trim()) {
     if (!confirm("您選了需關注的代碼，但沒有填寫備註。\n建議記錄對象、時間、地點與處理情形。\n\n仍要直接儲存嗎？")) return;
   }
   const rec = {
@@ -724,8 +736,74 @@ $("#adminNav").addEventListener("click", (e) => {
 function switchSub(name) {
   $$("#adminNav button").forEach((b) => b.classList.toggle("active", b.dataset.sub === name));
   $$("#tabAdmin .sub").forEach((s) => { s.hidden = s.dataset.sub !== name; });
-  ({ report: initReport, records: loadQuery, history: initHistory, users: loadUsers, duty: renderDuty, timetable: renderSemesters, settings: renderSettings })[name]();
+  ({ alerts: loadAlerts, report: initReport, records: loadQuery, history: initHistory, users: loadUsers, duty: renderDuty, timetable: renderSemesters, settings: renderSettings })[name]();
 }
+
+/* ---------------- 需關注 ---------------- */
+
+const SEEN_KEY = "patrol.seenAlerts";
+function seenAlerts() {
+  try { return new Set(JSON.parse(localStorage.getItem(SEEN_KEY) || "[]")); } catch (e) { return new Set(); }
+}
+function markAlertsSeen(recs) {
+  const seen = seenAlerts();
+  recs.forEach((r) => seen.add(r.id));
+  localStorage.setItem(SEEN_KEY, JSON.stringify([...seen].slice(-500)));
+}
+function daysAgo(n) {
+  const d = new Date(); d.setDate(d.getDate() - n);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+/** 管理分頁上的紅點：近 14 天還沒看過的需關注紀錄數。背景讀取，不影響開啟速度。 */
+async function refreshAlertBadge() {
+  try {
+    const recs = (await api("listRecords", { from: daysAgo(14), to: todayStr() }, { quiet: true })).filter(isFlagged);
+    const seen = seenAlerts();
+    setAlertBadge(recs.filter((r) => !seen.has(r.id)).length);
+  } catch (e) { /* 只是提示，失敗就不顯示 */ }
+}
+function setAlertBadge(n) {
+  $$("[data-badge]").forEach((el) => { el.textContent = n > 99 ? "99+" : n; el.hidden = !n; });
+}
+
+function alertRange() {
+  const v = $("#aRange").value;
+  if (v === "month") return [`${thisMonth()}-01`, todayStr()];
+  if (v === "sem") { const s = semesterOf(todayStr()); return s ? [s.startDate, s.endDate] : [daysAgo(180), todayStr()]; }
+  return [daysAgo(Number(v)), todayStr()];
+}
+
+async function loadAlerts() {
+  const [from, to] = alertRange();
+  try {
+    const recs = (await api("listRecords", { from, to })).filter(isFlagged)
+      .sort((a, b) => (a.date === b.date ? b.period - a.period : a.date < b.date ? 1 : -1));
+    const seen = seenAlerts();
+    $("#aCount").textContent = recs.length ? `共 ${recs.length} 筆需關注` : "";
+    $("#aList").innerHTML = recs.map((r) => {
+      const isNew = !seen.has(r.id);
+      const flags = codesOf(r).filter((c) => !isNormalCode(c)).map((c) => `<span class="alert-code">${esc(c)} ${esc(state.codes.find((x) => x.code === c)?.fact || "")}</span>`).join("");
+      return `<div class="card alert-item${isNew ? " new" : ""}" data-id="${esc(r.id)}">
+        <div class="alert-head"><strong>${className(r.grade, r.classNo)}</strong>　${r.date.slice(5).replace("-", "/")}（${WEEKDAY_NAMES[weekdayOf(r.date)]}）${periodLabel(r.period)}
+          ${isNew ? '<span class="tag new">新</span>' : ""}</div>
+        <div class="muted">${esc(r.subject)}　${esc(teacherText(r))}</div>
+        <div class="alert-codes">${flags}</div>
+        ${r.note ? `<div class="alert-note">${esc(r.note)}</div>` : '<div class="muted">（未填備註）</div>'}
+        <div class="muted">${r.liaison ? `會辦：${esc(r.liaison.replace(/,/g, "、"))}　` : ""}巡堂：${esc(r.userName)}</div>
+      </div>`;
+    }).join("") || `<div class="card empty">🐬 這段期間沒有需關注的紀錄</div>`;
+    $("#aList").onclick = (e) => {
+      const el = e.target.closest(".alert-item");
+      if (!el) return;
+      const rec = recs.find((r) => r.id === el.dataset.id);
+      openRecordForm(rec, () => { state.dayRecordsDate = ""; loadAlerts(); });
+    };
+    markAlertsSeen(recs);
+    refreshAlertBadge();
+  } catch (err) { toast(err.message, true); }
+}
+$("#aRange").addEventListener("change", loadAlerts);
 
 function userOptions(includeAll, allLabel, includeInactive = false) {
   const list = state.users.filter((u) => u.active || includeInactive);
@@ -866,15 +944,16 @@ $("#sSave").addEventListener("click", async () => {
 
 function renderCodeEditor(codes, sort = true) {
   if (sort) codes = [...codes].sort(compareCodes); // 打開與儲存後依代碼排序；新增中的列不移動
-  $("#cList").innerHTML = `<div class="code-edit muted"><span>代碼</span><span>說明（報表下方）</span><span>記錄文字</span><span></span></div>` +
+  $("#cList").innerHTML = `<div class="code-edit muted"><span>代碼</span><span>說明（報表下方）</span><span>記錄文字</span><span>正常</span><span></span></div>` +
     codes.map((c) => `<div class="code-edit">
       <input data-k="code" value="${esc(c.code)}"><input data-k="label" value="${esc(c.label)}"><input data-k="fact" value="${esc(c.fact)}">
+      <input type="checkbox" data-k="normal" title="正常（不勾＝需關注）"${(typeof c.normal === "boolean" ? c.normal : isNormalCode(c.code)) ? " checked" : ""}>
       <button class="icon-btn" data-del title="刪除">✕</button></div>`).join("");
 }
 function readCodeEditor() {
   return $$("#cList .code-edit").filter((row) => $("input", row)).map((row) => {
     const o = {};
-    $$("input", row).forEach((i) => { o[i.dataset.k] = i.value.trim(); });
+    $$("input", row).forEach((i) => { o[i.dataset.k] = i.type === "checkbox" ? i.checked : i.value.trim(); });
     o.category = (o.code[0] || "").toUpperCase();
     return o;
   });

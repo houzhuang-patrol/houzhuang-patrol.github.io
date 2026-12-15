@@ -276,6 +276,27 @@ test("舊版紀錄表自動加上「上課狀況」欄位", () => {
   assert.strictEqual(rs._data[0][16], "status");
 });
 
+test("事實代碼可設定哪些是正常；舊資料沿用預設", () => {
+  const { createGas } = require("./gasMock");
+  const g = createGas();
+  const t = ok(g.call("setupAdmin", { username: "a", name: "a", password: "secret1" })).token;
+  let codes = ok(g.call("init", {}, t)).codes;
+  assert.deepStrictEqual(codes.filter((c) => c.normal).map((c) => c.code), ["A-1", "A-2", "B-1"]);
+  codes = ok(g.call("saveCodes", { codes: [
+    { code: "A-1", label: "正常", fact: "按表上課", normal: true },
+    { code: "A-2", label: "與課表不符", fact: "授課科目與課表不相符", normal: false },
+    { code: "A-3", label: "表現良好", fact: "教學表現良好", normal: true },
+  ] }, t));
+  assert.deepStrictEqual(codes.map((c) => c.normal), [true, false, true]);
+  // 舊版分頁沒有 normal 欄：補上表頭，空白時沿用預設
+  const cs = g.sheets.get("Codes");
+  cs._data[0].pop(); cs._data.slice(1).forEach((r) => { r.length = 5; });
+  g.cacheStore.clear();
+  codes = ok(g.call("init", {}, t)).codes;
+  assert.strictEqual(cs._data[0][5], "normal");
+  assert.deepStrictEqual(codes.map((c) => c.normal), [true, true, false]);
+});
+
 test("不合法的請求內容", () => {
   assert.strictEqual(JSON.parse(gas.raw("not json")).ok, false);
   assert.strictEqual(gas.call("nope", {}).ok, false);
