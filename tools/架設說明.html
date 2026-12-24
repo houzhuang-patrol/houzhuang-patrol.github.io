@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>巡堂紀錄系統 架設說明</title>
+<style>
+  body { font-family: "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", sans-serif; color: #16384A; background: #EAF7FB; margin: 0; line-height: 1.8; }
+  main { max-width: 860px; margin: 0 auto; padding: 24px 20px 60px; }
+  header { background: linear-gradient(120deg, #075A83, #0A6E9C 45%, #3CC8D6); color: #fff; padding: 28px 20px; }
+  header .in { max-width: 860px; margin: 0 auto; }
+  h1 { margin: 0 0 4px; font-size: 26px; }
+  h2 { color: #0A6E9C; border-left: 6px solid #3CC8D6; padding-left: 10px; margin-top: 36px; }
+  h3 { margin: 22px 0 6px; }
+  section { background: #fff; border-radius: 14px; padding: 6px 22px 18px; margin-top: 18px; box-shadow: 0 2px 8px rgba(10,110,156,.08); }
+  ol > li { margin-bottom: 8px; }
+  code, .k { background: #DDF3FA; border-radius: 5px; padding: 1px 6px; font-family: Consolas, monospace; }
+  .k { font-family: inherit; font-weight: 600; }
+  .note { background: #FFF6E5; border-radius: 10px; padding: 10px 14px; margin: 12px 0; }
+  .warn { background: #FFE9E2; border-radius: 10px; padding: 10px 14px; margin: 12px 0; }
+  .ok { background: #DDF6F1; border-radius: 10px; padding: 10px 14px; margin: 12px 0; }
+  table { border-collapse: collapse; width: 100%; margin: 8px 0; }
+  th, td { border: 1px solid #CFE6EE; padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: #EAF7FB; }
+  @media print { body { background: #fff; } header { color: #000; background: none; border-bottom: 2px solid #000; } section { box-shadow: none; border: 1px solid #ccc; } }
+</style>
+</head>
+<body>
+<header><div class="in">
+  <h1>🌊 巡堂紀錄系統 架設說明</h1>
+  <div>巡堂人員用手機或平板記錄巡堂，管理員每月列印巡堂記錄表核章。全部使用免費服務，約 20～30 分鐘可以架設完成。</div>
+</div></header>
+<main>
+
+<section>
+  <h2>開始之前</h2>
+  <p>這個套件裡有：</p>
+  <table>
+    <tr><th>檔案</th><th>用途</th></tr>
+    <tr><td><code>後端/Code.gs</code></td><td>後端程式，貼到 Google Apps Script。資料會存在貴校自己的 Google 試算表。</td></tr>
+    <tr><td><code>網站/</code> 裡的 4 個檔案</td><td>網站本身（<code>index.html</code>、<code>app.js</code>、<code>style.css</code>、<code>config.js</code>），上傳到 GitHub 後就是巡堂網站。</td></tr>
+    <tr><td><code>架設說明.html</code></td><td>就是這份說明。</td></tr>
+  </table>
+  <p>需要準備：</p>
+  <ol>
+    <li><strong>一個 Google 帳號</strong>：建議用學校的公務帳號（例如教務處共用帳號），不要用個人帳號。這樣人員異動時，資料仍留在學校。</li>
+    <li><strong>一個 GitHub 帳號</strong>：免費，到 <a href="https://github.com/signup">github.com/signup</a> 註冊即可。</li>
+    <li><strong>一台電腦</strong>：架設過程請用電腦操作，架好之後手機、平板都能用。</li>
+  </ol>
+  <div class="note">巡堂資料只存在貴校的 Google 試算表裡，提供這個套件的人和其他學校都看不到。</div>
+</section>
+
+<section>
+  <h2>第一步：建立後端（Google，約 10 分鐘）</h2>
+  <ol>
+    <li>登入要使用的 Google 帳號，到 <a href="https://drive.google.com">Google 雲端硬碟</a> →「新增」→「Google 試算表」，把檔名改成「巡堂紀錄資料」。</li>
+    <li>在試算表上方選單點「<span class="k">擴充功能</span>」→「<span class="k">Apps Script</span>」。</li>
+    <li>左邊點 <code>Code.gs</code>，把右邊原本的內容全部刪掉。</li>
+    <li>用記事本打開套件裡的 <code>後端/Code.gs</code>，按 <span class="k">Ctrl + A</span> 全選、<span class="k">Ctrl + C</span> 複製，再回到 Apps Script 按 <span class="k">Ctrl + V</span> 貼上。</li>
+    <li>按上方的 💾「儲存」。左上角的專案名稱可以改成「巡堂紀錄系統」。</li>
+    <li>右上角點藍色的「<span class="k">部署</span>」→「<span class="k">新增部署作業</span>」。
+      <ul>
+        <li>點「選取類型」旁的齒輪 ⚙ →「<span class="k">網頁應用程式</span>」。</li>
+        <li>「執行身分」選「<span class="k">我</span>」。</li>
+        <li>「誰可以存取」選「<span class="k">所有人</span>」。</li>
+        <li>按「部署」。</li>
+      </ul>
+    </li>
+    <li>第一次部署會要求授權：點「授予存取權」→ 選擇帳號 → 出現「Google 尚未驗證這個應用程式」時，點左下「<span class="k">進階</span>」→「<span class="k">前往 巡堂紀錄系統（不安全）</span>」→「<span class="k">允許</span>」。
+      <div class="note">這是 Google 對所有自己寫的程式都會顯示的提醒，程式只會存取這份試算表。</div>
+    </li>
+    <li>部署完成後，複製「<span class="k">網頁應用程式</span>」下面的網址（開頭是 <code>https://script.google.com/macros/s/</code>，結尾是 <code>/exec</code>），先貼在記事本存起來，第二步會用到。</li>
+    <li>測試：開一個<strong>無痕視窗</strong>，貼上這個網址。看到「巡堂紀錄系統 API 運作中」就成功了。
+      <div class="note">如果在一般視窗看到「很抱歉，目前無法開啟這個檔案」，是因為瀏覽器同時登入了好幾個 Google 帳號，不影響網站，用無痕視窗測試即可。</div>
+    </li>
+  </ol>
+</section>
+
+<section>
+  <h2>第二步：建立網站（GitHub，約 10 分鐘）</h2>
+  <ol>
+    <li><strong>建立組織</strong>（組織名稱就是網址的開頭）：打開 <a href="https://github.com/account/organizations/new?plan=free">github.com/account/organizations/new?plan=free</a>。
+      <ul>
+        <li>「Organization name」填一個英文名稱，例如 <code>abces-patrol</code>（只能用英文、數字和減號）。</li>
+        <li>網站網址會是 <code>https://組織名稱.github.io/</code>，例如 <code>https://abces-patrol.github.io/</code>。</li>
+        <li>Email 填學校的信箱，選「My personal account」→「Next」，邀請成員的畫面直接按「Complete setup」。</li>
+      </ul>
+    </li>
+    <li><strong>建立儲存庫</strong>：右上角「＋」→「New repository」。
+      <ul>
+        <li>「Owner」選剛建立的組織。</li>
+        <li>「Repository name」填 <code>組織名稱.github.io</code>，要跟組織名稱一模一樣，例如 <code>abces-patrol.github.io</code>。</li>
+        <li>選「<span class="k">Public</span>」，勾選「<span class="k">Add a README file</span>」，按「Create repository」。</li>
+      </ul>
+    </li>
+    <li><strong>上傳網站檔案</strong>：在儲存庫頁面點「Add file」→「<span class="k">Upload files</span>」，把套件「網站」資料夾裡的 4 個檔案一起拖進去，按下方綠色的「Commit changes」。</li>
+    <li><strong>填入後端網址</strong>：在檔案列表點 <code>config.js</code> → 右上角 ✏️ 鉛筆，把第一步複製的網址貼在兩個引號中間：
+      <p><code>window.PATROL_API_URL = "https://script.google.com/macros/s/……/exec";</code></p>
+      按「Commit changes」儲存。</li>
+    <li><strong>開啟網站</strong>：上方點「<span class="k">Settings</span>」→ 左邊「<span class="k">Pages</span>」→「Branch」選 <code>main</code>、資料夾選 <code>/ (root)</code> →「Save」。</li>
+    <li>等 1～2 分鐘，打開 <code>https://組織名稱.github.io/</code>，看到「首次使用：建立管理員帳號」就完成了。</li>
+  </ol>
+</section>
+
+<section>
+  <h2>第三步：開始使用（管理員）</h2>
+  <ol>
+    <li><strong>建立管理員帳號</strong>：填學校名稱（會印在報表標題）、帳號、姓名、職稱、密碼。
+      <div class="warn">第一個帳號是<strong>唯一的管理員</strong>，只有這個帳號能管理帳號、課表、列印總表。請由負責的組長建立，並記好密碼。</div>
+    </li>
+    <li><strong>管理 → 設定</strong>：依貴校情況調整。
+      <table>
+        <tr><th>項目</th><th>說明</th></tr>
+        <tr><td>上下課時間</td><td>一行一節，例如 <code>1 08:40-09:20</code>；有早修就加一行 <code>早修 07:50-08:30</code>。巡堂畫面會依時間自動切換節次。</td></tr>
+        <tr><td>值班職稱</td><td>週一到週五各由哪個職稱巡堂，用逗號分隔，例如 <code>教務主任,總務主任,輔導主任,學務主任,教學組長</code>。</td></tr>
+        <tr><td>培力班名稱</td><td>不在全校課表裡、要另外手動填課表的班級（例如資源班、培力班），用逗號分隔；沒有就留空。</td></tr>
+        <tr><td>說明欄、核章欄職稱、會辦單位</td><td>印在報表上的文字，依學校需要修改。</td></tr>
+        <tr><td>事實代碼</td><td>巡堂時選的代碼（A 教學、B 學生、C 其他）。勾「正常」的不會被標示；沒勾的會標橘色，並列在「需關注」頁。</td></tr>
+      </table>
+    </li>
+    <li><strong>管理 → 學期與課表</strong>：系統已自動建立本學期。上傳校務系統匯出的全校課表（CSV 或 Excel 都可以；需要「星期、節次、年級、班級、教師姓名、課程名稱」這些欄位），匯入前會先預覽。
+      <ul>
+        <li>課表裡的老師姓名有錯字（罕見字）時，可在同一頁「更正教師姓名」一次改好。</li>
+        <li>點課表格子可以修改單節、填早修或手動班級的課，一節可以填兩位老師。</li>
+      </ul>
+    </li>
+    <li><strong>管理 → 帳號</strong>：兩種方式擇一。
+      <ul>
+        <li>設定「註冊碼」，讓主任們自己註冊帳號密碼；大家註冊完後按「關閉註冊」。</li>
+        <li>由管理員直接新增帳號，職稱請用選單選，值班表才會自動排好。</li>
+      </ul>
+    </li>
+    <li><strong>管理 → 值班</strong>：確認週一到週五的巡堂人員，要換人直接改選。</li>
+    <li>把網址給巡堂人員。建議在手機瀏覽器選「<span class="k">加入主畫面</span>」，用起來就像 App；登入一次可維持 60 天。</li>
+  </ol>
+  <div class="ok">完成了！巡堂人員：登入 → 點班級 → 選代碼 → 儲存。管理員：「管理 → 月報表」可以列印或下載 Excel，「需關注」頁會列出有狀況的紀錄。</div>
+</section>
+
+<section>
+  <h2>注意事項</h2>
+  <h3>資料與備份</h3>
+  <ul>
+    <li>所有資料都在第一步的 Google 試算表裡。<strong>請不要手動改表頭、刪除或改名分頁</strong>，否則系統會讀不到資料。</li>
+    <li>建議每學期結束時備份一次：試算表「檔案」→「建立副本」。</li>
+    <li>學期結束後不用刪任何資料。下學期在「學期與課表」新增學期、匯入新課表即可，舊資料都在「歷史資料」。</li>
+  </ul>
+  <h3>修改或更新後端程式</h3>
+  <ul>
+    <li>貼上新的 Code.gs 並儲存後，要到「部署」→「<span class="k">管理部署作業</span>」→ ✏️ 鉛筆 →「版本」選「<span class="k">新版本</span>」→「部署」，才會生效。</li>
+    <li><strong>不要按「新增部署作業」</strong>，那會產生另一個網址，網站還是連到舊的那個。</li>
+  </ul>
+  <h3>收到新版套件時</h3>
+  <ol>
+    <li>網站：在 GitHub 儲存庫「Add file」→「Upload files」，上傳新版的 <code>index.html</code>、<code>app.js</code>、<code>style.css</code> 覆蓋舊檔。<strong>不要上傳 <code>config.js</code></strong>，以免後端網址被清空。</li>
+    <li>後端：把新的 <code>Code.gs</code> 貼上取代、儲存，再照上面的方式部署「新版本」。</li>
+    <li>大家在網站按重新整理（電腦按 Ctrl + F5）。原本的資料、帳號都會保留。</li>
+  </ol>
+  <h3>常見問題</h3>
+  <table>
+    <tr><th>狀況</th><th>處理方式</th></tr>
+    <tr><td>網站顯示「尚未設定後端網址」</td><td><code>config.js</code> 裡的網址沒填或填錯，請照第二步第 4 點檢查，網址結尾要是 <code>/exec</code>。</td></tr>
+    <tr><td>出現「未知的操作」</td><td>後端還是舊版，請照「修改或更新後端程式」部署新版本。</td></tr>
+    <tr><td>老師忘記密碼</td><td>管理員到「管理 → 帳號」按該老師的「編輯」，重設密碼。</td></tr>
+    <tr><td>第一次開網站比較慢</td><td>Google 後端一段時間沒人用會休眠，第一次需要幾秒鐘啟動，之後就會變快。</td></tr>
+  </table>
+</section>
+
+</main>
+</body>
+</html>

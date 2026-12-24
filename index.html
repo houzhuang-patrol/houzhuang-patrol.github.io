@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0a6e9c">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <title>巡堂紀錄系統</title>
-  <link rel="stylesheet" href="style.css?v=20261215">
+  <link rel="stylesheet" href="style.css?v=20261224">
 </head>
 <body>
   <div id="toast" class="toast" hidden></div>
@@ -54,6 +54,7 @@
       <h2>首次使用：建立管理員帳號</h2>
       <p class="muted">這是系統的第一個帳號，擁有管理權限（帳號管理、課表匯入、列印報表），也可以巡堂。</p>
       <form id="setupForm">
+        <label>學校名稱（印在報表標題）<input name="schoolName" placeholder="例如：○○縣○○市○○國小" required></label>
         <label>帳號<input name="username" autocapitalize="off" required></label>
         <label>姓名<input name="name" required></label>
         <label>職稱<input name="title" placeholder="例如：教學組長"></label>
@@ -208,7 +209,7 @@
         <div class="sub" data-sub="duty" hidden>
           <div class="card">
             <h3>值班表</h3>
-            <p class="muted">系統會依帳號的職稱自動排好（一：教務主任、二：總務主任、三：輔導主任、四：學務主任、五：教學組長）。要換人時直接在下面改選，按「儲存值班表」即可。其他人也可以代巡，紀錄會記在實際登入的人名下。</p>
+            <p class="muted" id="dHint"></p>
             <div id="dList"></div>
             <button class="btn primary block" id="dSave">儲存值班表</button>
           </div>
@@ -249,7 +250,9 @@
             <label>說明欄（每行一點，印在事實代碼說明之後）<textarea id="sNotes" rows="5"></textarea></label>
             <label>核章欄職稱（用逗號分隔）<input id="sSign"></label>
             <label>會辦單位選項（用逗號分隔）<input id="sLiaison"></label>
-            <label>培力班名稱（用逗號分隔，顯示在巡堂畫面最下方；要新增請加在最後，不要調換順序）<input id="sSpecial"></label>
+            <label>手動班級名稱（不在全校課表裡的班級，例如培力班、資源班；用逗號分隔，顯示在巡堂畫面最下方；要新增請加在最後，不要調換順序；沒有就留空）<input id="sSpecial"></label>
+            <label>上下課時間（一行一節，例如「早修 07:50-08:30」「1 08:40-09:20」；巡堂畫面會依時間自動切換節次）<textarea id="sPeriods" rows="8"></textarea></label>
+            <label>值班職稱（週一到週五，用逗號分隔；系統依帳號職稱自動排班）<input id="sDutyTitles" placeholder="教務主任,總務主任,輔導主任,學務主任,教學組長"></label>
             <button class="btn primary block" id="sSave">儲存設定</button>
           </div>
           <div class="card">
@@ -389,7 +392,7 @@
       <form class="sheet-body" id="lessonForm">
         <div id="lessonPairs"></div>
         <button class="btn sm" type="button" id="lessonAddPair">＋ 再加一位老師</button>
-        <p class="muted">同一節有兩位老師上不同科目（例如培力班國語、數學同時上）時，各填一列。不需要的列留空即可。</p>
+        <p class="muted">同一節有兩位老師上不同科目（例如國語、數學分組同時上）時，各填一列。不需要的列留空即可。</p>
         <p class="form-error" data-error></p>
         <div class="row">
           <button class="btn danger-outline" type="button" id="lessonClear" hidden>清除這一節</button>
@@ -409,7 +412,7 @@
     <div id="printPages"></div>
   </div>
 
-  <script src="config.js?v=20261215"></script>
-  <script src="app.js?v=20261215"></script>
+  <script src="config.js?v=20261224"></script>
+  <script src="app.js?v=20261224"></script>
 </body>
 </html>

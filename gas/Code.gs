@@ -1,5 +1,5 @@
 /**
- * 后庄國小 巡堂紀錄系統 — Google Apps Script 後端（單一檔案）
+ * 巡堂紀錄系統 — Google Apps Script 後端（單一檔案）
  *
  * 使用方式（詳見 README.md）：
  *   1. 建立一個新的 Google 試算表 → 擴充功能 → Apps Script。
@@ -54,9 +54,19 @@ var LEGACY_NORMAL = { "A-1": true, "A-2": true, "B-1": true };
 var SPECIAL_GRADE = 20;
 // 節次 0 代表早修。
 
-var DEFAULT_SETTINGS = {
+// ===== 學校預設值 開始（他校架設套件會換成通用值；架設後都可在網站「設定」修改）=====
+var SCHOOL_PROFILE = {
   schoolName: "苗栗縣頭份市后庄國小",
   semesterLabel: "115 學年度第 1 學期",
+  specialClasses: "培力A班,培力B班,培力C班",
+  periodTimes: "早修 08:00-08:40\n1 08:50-09:30\n2 09:40-10:20\n3 10:40-11:20\n4 11:30-12:10\n5 13:30-14:10\n6 14:20-15:00\n7 15:10-15:50",
+  dutyTitles: "教務主任,總務主任,輔導主任,學務主任,教學組長",
+};
+// ===== 學校預設值 結束 =====
+
+var DEFAULT_SETTINGS = {
+  schoolName: SCHOOL_PROFILE.schoolName,
+  semesterLabel: SCHOOL_PROFILE.semesterLabel,
   reportNotes:
     "巡堂人員發現狀況時，請協助立即處理或通知相關處室處理，並詳實記錄對象、時間與地點。\n" +
     "班級如外出未關閉門窗、電源等，請通知該班或導師協助提醒。",
@@ -65,7 +75,9 @@ var DEFAULT_SETTINGS = {
   duty: "{}",
   // 自行註冊用的註冊碼；留空表示不開放自行註冊。
   signupCode: "",
-  specialClasses: "培力A班,培力B班,培力C班",
+  specialClasses: SCHOOL_PROFILE.specialClasses,
+  periodTimes: SCHOOL_PROFILE.periodTimes, // 上下課時間，一行一節：「早修 07:50-08:30」「1 08:40-09:20」
+  dutyTitles: SCHOOL_PROFILE.dutyTitles,   // 週一到週五預設值班的職稱
   teacherFix: "{}", // 教師姓名更正對照（錯字 → 正確），匯入新課表時自動套用
 };
 
@@ -201,7 +213,7 @@ function ensureSheetsNow() {
  * 並把舊版（沒有學期欄位）的課表歸到這個學期。
  */
 function migrateFirstSemester() {
-  var label = getSettings().semesterLabel || DEFAULT_SETTINGS.semesterLabel;
+  var label = getSettings().semesterLabel || currentSemesterLabel();
   var range = semesterRange(label);
   var sem = { id: newId(), label: label, startDate: range[0], endDate: range[1], createdAt: nowIso() };
   appendRows("Semesters", [sem]);
@@ -210,6 +222,15 @@ function migrateFirstSemester() {
   if (tt.length && tt.some(function (t) { return !t.semesterId; })) {
     writeAll("Timetable", tt.map(function (t) { if (!t.semesterId) t.semesterId = sem.id; return t; }));
   }
+}
+
+/** 依今天日期推算目前的學期名稱，例如 2026-12 →「115 學年度第 1 學期」。 */
+function currentSemesterLabel() {
+  var today = Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd");
+  var y = Number(today.slice(0, 4)), m = Number(today.slice(5, 7));
+  if (m >= 8) return (y - 1911) + " 學年度第 1 學期";
+  if (m === 1) return (y - 1912) + " 學年度第 1 學期";
+  return (y - 1912) + " 學年度第 2 學期";
 }
 
 /** 依學期名稱推算起訖日：第 1 學期 8/1～隔年 1/31，第 2 學期 2/1～7/31。 */
@@ -491,6 +512,7 @@ function apiSetupAdmin(p) {
     salt: salt, hash: hashPassword(p.password, salt), createdAt: nowIso(), updatedAt: nowIso(),
   };
   appendRows("Users", [user]);
+  if (String(p.schoolName || "").trim()) apiSaveSettings({ schoolName: String(p.schoolName).trim() }, user);
   logChange(user, "建立管理員", username);
   return authResult(user, p);
 }

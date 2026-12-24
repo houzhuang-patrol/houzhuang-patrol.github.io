@@ -65,3 +65,14 @@
 node tests/api.test.js      # 後端 API 測試
 node tests/devServer.js     # 本機預覽 http://localhost:8787/（模擬後端，資料只存在記憶體）
 ```
+
+## 給其他學校使用（架設套件）
+
+```bash
+node tools/make-school-package.js   # 產生 dist/巡堂系統架設套件.zip
+```
+
+套件內含網站檔案（`config.js` 留空）、通用版 `Code.gs`（學校名稱、作息、手動班級都是空白或通用值）
+與 `架設說明.html`。對方用自己的 Google 帳號與 GitHub 架設，資料完全分開。
+本校專屬的預設值寫在 `gas/Code.gs` 開頭的「學校預設值」區塊，架設後都能在網站「設定」修改
+（學校名稱、上下課時間、值班職稱、手動班級名稱）。

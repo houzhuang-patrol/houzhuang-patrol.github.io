@@ -17,19 +17,32 @@ function isNormalCode(code) {
   if (c && typeof c.normal === "boolean") return c.normal;
   return LEGACY_NORMAL.has(code);
 }
-// 依目前時間預選節次（只是預設值，老師仍可自行點選）。
-// 后庄國小作息：第 1 節 08:50～09:30、第 2 節 09:40～10:20、第 3 節 10:40～11:20、第 4 節 11:30～12:10、
-// 第 5 節 13:30～14:10、第 6 節 14:20～15:00、第 7 節 15:10～15:50。
-// 上一節下課後就切到下一節（下課與午休時間顯示即將開始的那一節）。
 function periodLabel(p, compact) {
   if (Number(p) === 0) return "早修";
   return compact ? `第${p}節` : `第 ${p} 節`;
 }
-// 早修（節次 0）：08:40 以前；只有課表裡有早修的課時才會出現。
-const PERIOD_TIMES = [
-  [0, "00:00", "08:40"], [1, "08:40", "09:30"], [2, "09:30", "10:20"], [3, "10:20", "11:20"], [4, "11:20", "12:10"],
-  [5, "12:10", "14:10"], [6, "14:10", "15:00"], [7, "15:00", "24:00"],
-];
+// 依目前時間預選節次（只是預設值，老師仍可自行點選）。
+// 上下課時間在「管理 → 設定」修改，一行一節，例如「早修 07:50-08:30」「1 08:40-09:20」。
+// 上一節下課後就切到下一節（下課與午休時間顯示即將開始的那一節）；早修只有課表裡有早修的課時才會出現。
+const FALLBACK_PERIOD_TIMES = "早修 08:00-08:40\n1 08:50-09:30\n2 09:40-10:20\n3 10:40-11:20\n4 11:30-12:10\n5 13:30-14:10\n6 14:20-15:00\n7 15:10-15:50";
+
+/** 解析上下課時間：回傳 [{ p, start, end }]，依時間排序。 */
+function parsePeriodTimes(text) {
+  const out = [];
+  String(text || "").split(/\n/).forEach((line) => {
+    const m = /^\s*(早修|早|第?\s*(\d+)\s*節?)\s*[:：]?\s*(\d{1,2})[:：](\d{2})\s*[-~～－到至]\s*(\d{1,2})[:：](\d{2})/.exec(line);
+    if (!m) return;
+    out.push({ p: m[2] ? Number(m[2]) : 0, start: `${pad2(Number(m[3]))}:${m[4]}`, end: `${pad2(Number(m[5]))}:${m[6]}` });
+  });
+  return out.sort((a, b) => (a.start < b.start ? -1 : 1));
+}
+
+/** 每一節的「顯示時段」：從上一節下課到本節下課；第一節從 00:00、最後一節到 24:00。 */
+function periodWindows() {
+  const list = parsePeriodTimes(state.settings.periodTimes || FALLBACK_PERIOD_TIMES);
+  const use = list.length ? list : parsePeriodTimes(FALLBACK_PERIOD_TIMES);
+  return use.map((x, i) => [x.p, i ? use[i - 1].end : "00:00", i === use.length - 1 ? "24:00" : x.end]);
+}
 
 const state = {
   token: localStorage.getItem(TOKEN_KEY) || "",
@@ -81,7 +94,16 @@ function teacherText(r) {
   const tag = STATUS_TEXT[r.status];
   return tag ? `${r.teacher || ""}（${tag}）` : r.teacher || "";
 }
-function gradeTitle(g) { return Number(g) === SPECIAL_GRADE ? "培力班" : `${GRADE_NAMES[g] || g} 年級`; }
+/** 手動班級的分組標題：取名稱的共同開頭，例如「培力A班、培力B班」→「培力班」；沒有共同開頭時為「其他班級」。 */
+function specialTitle() {
+  const names = specialNames();
+  if (!names.length) return "其他班級";
+  let pre = names[0];
+  names.forEach((n) => { while (pre && !n.startsWith(pre)) pre = pre.slice(0, -1); });
+  pre = pre.replace(/[A-Za-z0-9一二三四五六七八九十甲乙丙丁]*班?$/, "");
+  return pre.length >= 2 ? `${pre}班` : "其他班級";
+}
+function gradeTitle(g) { return Number(g) === SPECIAL_GRADE ? specialTitle() : `${GRADE_NAMES[g] || g} 年級`; }
 /** 課表裡的班級，加上設定中的培力班（排在最後）。 */
 function classesOf(rows) {
   const cls = new Map();
@@ -306,8 +328,9 @@ function enterApp() {
 function periodNow() {
   const d = new Date();
   const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-  const hit = PERIOD_TIMES.find(([, s, e]) => hm >= s && hm < e);
-  const lastP = PERIOD_TIMES[PERIOD_TIMES.length - 1];
+  const wins = periodWindows();
+  const hit = wins.find(([, s, e]) => hm >= s && hm < e);
+  const lastP = wins[wins.length - 1];
   let p = hit ? hit[0] : hm >= lastP[2] ? lastP[0] : 1;
   if (p === 0 && !state.hasMorning) p = 1;
   return Math.min(p, state.maxPeriod);
@@ -381,15 +404,18 @@ async function loadDay(force) {
   renderPatrol();
 }
 
-// 預設值班：依帳號職稱自動對應；管理員在「值班」頁手動指定的人優先。
-const DEFAULT_DUTY_TITLES = { 1: "教務主任", 2: "總務主任", 3: "輔導主任", 4: "學務主任", 5: "教學組長" };
+// 預設值班：依帳號職稱自動對應（職稱在「設定」修改）；管理員在「值班」頁手動指定的人優先。
+function dutyTitle(weekday) {
+  const list = splitList(state.settings.dutyTitles ?? "教務主任,總務主任,輔導主任,學務主任,教學組長");
+  return list[weekday - 1] || "";
+}
 
 function dutyUser(weekday) {
   let duty = {};
   try { duty = JSON.parse(state.settings.duty || "{}"); } catch (e) { /* ignore */ }
   const active = state.users.filter((u) => u.active);
   return active.find((u) => u.id === duty[weekday])
-    || active.find((u) => u.title === DEFAULT_DUTY_TITLES[weekday])
+    || (dutyTitle(weekday) && active.find((u) => u.title === dutyTitle(weekday)))
     || null;
 }
 
@@ -905,8 +931,10 @@ $("#userForm").addEventListener("submit", async (e) => {
 
 /* 值班 */
 function renderDuty() {
+  const titles = [1, 2, 3, 4, 5].map((d) => `${WEEKDAY_NAMES[d]}：${dutyTitle(d) || "未設定"}`).join("、");
+  $("#dHint").textContent = `系統會依帳號的職稱自動排好（${titles}；職稱可在「設定」修改）。要換人時直接在下面改選，按「儲存值班表」即可。其他人也可以代巡，紀錄會記在實際登入的人名下。`;
   $("#dList").innerHTML = [1, 2, 3, 4, 5].map((wd) => `
-    <label>星期${WEEKDAY_NAMES[wd]}（預設：${DEFAULT_DUTY_TITLES[wd]}）<select data-wd="${wd}"><option value="">（未指定）</option>${userOptions(false)}</select></label>`).join("");
+    <label>星期${WEEKDAY_NAMES[wd]}${dutyTitle(wd) ? `（預設：${esc(dutyTitle(wd))}）` : ""}<select data-wd="${wd}"><option value="">（未指定）</option>${userOptions(false)}</select></label>`).join("");
   $$("#dList select").forEach((s) => { s.value = dutyUser(Number(s.dataset.wd))?.id || ""; });
 }
 
@@ -927,15 +955,20 @@ function renderSettings() {
   $("#sSign").value = s.signTitles || "";
   $("#sLiaison").value = s.liaisonOptions || "";
   $("#sSpecial").value = s.specialClasses || "";
+  $("#sPeriods").value = s.periodTimes || FALLBACK_PERIOD_TIMES;
+  $("#sDutyTitles").value = s.dutyTitles ?? "";
   renderCodeEditor(state.codes);
 }
 
 $("#sSave").addEventListener("click", async () => {
+  const bad = $("#sPeriods").value.split("\n").filter((l) => l.trim() && !parsePeriodTimes(l).length);
+  if (bad.length) { toast(`上下課時間看不懂：「${bad[0].trim()}」，請寫成「1 08:40-09:20」`, true); return; }
   try {
     state.settings = await api("saveSettings", {
       schoolName: $("#sSchool").value.trim(),
       reportNotes: $("#sNotes").value.trim(), signTitles: $("#sSign").value.trim(), liaisonOptions: $("#sLiaison").value.trim(),
       specialClasses: $("#sSpecial").value.trim(),
+      periodTimes: $("#sPeriods").value.trim(), dutyTitles: $("#sDutyTitles").value.trim(),
     });
     $("#topUser").textContent = `${state.settings.schoolName}・${userLabel(state.user)}`;
     toast("已儲存設定");
@@ -1238,8 +1271,8 @@ async function renderTimetableInfo() {
   }
   const classes = classesOf(rows);
   const keep = $("#tClass")?.value;
-  el.innerHTML = `<p class="muted">${rows.length ? `共 ${rows.length} 筆課程。` : "這個學期尚未匯入課表，可以先手動新增培力班。"}
-      選擇班級查看週課表，<strong>點格子可以新增或修改</strong>該節的科目與教師（培力班在選單最下面）。</p>
+  el.innerHTML = `<p class="muted">${rows.length ? `共 ${rows.length} 筆課程。` : "這個學期尚未匯入課表，可以先手動新增手動班級的課。"}
+      選擇班級查看週課表，<strong>點格子可以新增或修改</strong>該節的科目與教師（手動班級在選單最下面）。</p>
     <label>班級<select id="tClass">${classes.map(({ grade: g, classNo: c }) => `<option value="${g}|${c}">${className(g, c)}</option>`).join("")}</select></label>
     <div id="tGrid" style="overflow-x:auto;margin-top:8px"></div>`;
   if (keep && classes.some((c) => `${c.grade}|${c.classNo}` === keep)) $("#tClass").value = keep;
@@ -1293,7 +1326,7 @@ function openLessonForm(l) {
   showFormError(f, "");
   $("#lessonTitle").textContent = `${className(l.grade, l.classNo)}　星期${WEEKDAY_NAMES[l.weekday]} ${periodLabel(l.period)}`;
   const pairs = lessonPairs(l.subject, l.teacher);
-  // 培力班預設兩位老師的欄位
+  // 手動班級（例如培力班）預設兩位老師的欄位
   while (pairs.length < (l.grade === SPECIAL_GRADE ? 2 : 1)) pairs.push(["", ""]);
   $("#lessonPairs").innerHTML = pairs.map(([s, t], i) => pairRow(s, t, i + 1)).join("");
   $("#lessonClear").hidden = !(l.subject || l.teacher);
